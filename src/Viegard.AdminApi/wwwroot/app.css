@@ -1171,6 +1171,18 @@ tr[id^="decision-"]:focus:not(:focus-visible) {
     padding: 0.5rem 0.65rem;
     text-align: left;
     vertical-align: top;
+    /* Unlike break-word, anywhere also lowers the cell's minimum width, so a
+       long unbroken value (a URI, for example) wraps and grows the row taller
+       instead of widening the table past the viewport. */
+    overflow-wrap: anywhere;
+}
+
+/* Header labels and columns marked keep-words hold short values that must
+   stay whole words, so a huge neighbouring cell cannot squeeze them into
+   mid-word breaks. */
+.data-table th,
+.data-table td.keep-words {
+    overflow-wrap: normal;
 }
 
 .data-table th {

@@ -133,11 +133,11 @@
                 @foreach (var row in _rows)
                 {
                     <tr id="decision-@row.Decision.Id.ToString("N")" tabindex="-1">
-                        <td><a href="/decisions/@row.Decision.Id">@Display.Format(row.Decision.CreatedAt)</a></td>
-                        <td>@row.Decision.PolicyId @row.Decision.PolicyVersion</td>
-                        <td><span class="@AdminText.OutcomeCss(row.Decision.Outcome)">@AdminText.DecisionOutcomeLabel(row.Decision.Outcome)</span></td>
-                        <td>@SeverityBadge(row.Classification)</td>
-                        <td class="actions-cell">
+                        <td class="keep-words"><a href="/decisions/@row.Decision.Id">@Display.Format(row.Decision.CreatedAt)</a></td>
+                        <td class="keep-words">@row.Decision.PolicyId @row.Decision.PolicyVersion</td>
+                        <td class="keep-words"><span class="@AdminText.OutcomeCss(row.Decision.Outcome)">@AdminText.DecisionOutcomeLabel(row.Decision.Outcome)</span></td>
+                        <td class="keep-words">@SeverityBadge(row.Classification)</td>
+                        <td class="actions-cell keep-words">
                             <span class="@ReviewCss(row.Decision)">@ReviewLabel(row.Decision)</span>
                             @if (row.Decision.SupersededAt is not null)
                             {
@@ -196,7 +196,7 @@
                                 }
                             }
                         </td>
-                        <td>@ClassificationSummary(row.Classification)</td>
+                        <td class="keep-words">@ClassificationSummary(row.Classification)</td>
                         <td>@AdminText.OneLine(row.TriggeredBy, TriggeredByListMaxChars)</td>
                         <td>
                             @if (HasDetail(row))

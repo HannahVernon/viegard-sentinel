@@ -23,6 +23,11 @@ sudo ./viegard-deploy.sh install --domain admin.example.com --email you@example.
 # the deployed commit marker differs from clone HEAD, verifies liveness after):
 sudo ./viegard-deploy.sh upgrade
 
+# Same, but build only a commit signed by a key in the allowed-signers file,
+# or deploy one pinned tag (see "Signed updates" below):
+sudo ./viegard-deploy.sh upgrade --require-signed
+sudo ./viegard-deploy.sh upgrade --require-signed --pin v1.4.0
+
 # Track main instead of dev (main is the future release branch):
 sudo ./viegard-deploy.sh upgrade --branch main
 
@@ -78,12 +83,135 @@ POLL_SECONDS=30
 
 Do not store database credentials in this file.  The agent runs `psql` through the `viegard-db` container with `docker compose exec`, so it uses the local database container context rather than a separate password.  If your deployment root is not `/opt/viegard-sentinel`, pass `--dir <root>` or `--agent-deploy-dir <root>/deploy` to `install-agent`.
 
+### Host agent sandboxing
+
+The agent runs as root because it runs `docker compose` and `viegard-deploy.sh`.  `deploy/viegard-host-agent.service` therefore applies systemd sandboxing (D-0091) that limits what a compromise of the agent, or of code it builds, can reach without removing Docker access:
+
+Directive | Effect and reason
+----------|------------------
+`NoNewPrivileges=yes` | Child processes cannot gain privileges through setuid binaries or file capabilities.  The agent already runs as root.
+`PrivateTmp=yes` | Private `/tmp` and `/var/tmp` for the agent and its children.
+`ProtectHome=yes` | `/home`, `/root` and `/run/user` are inaccessible.  The default deployment root is under `/opt`.  Because the docker CLI keeps client state in `$HOME/.docker`, the unit sets `DOCKER_CONFIG=/var/lib/viegard-host-agent/docker` (created through `StateDirectory=`).  If the deployment root is under `/home`, `/root` or `/run/user`, `install-agent` writes a drop-in `/etc/systemd/system/viegard-host-agent.service.d/10-protect-home.conf` that sets `ProtectHome=no`; a root under `/opt` removes it.
+`ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectControlGroups=yes` | `/proc/sys`, `/sys` and the cgroup tree are read-only and kernel modules cannot be loaded.  The docker CLI only uses the daemon's socket.
+`RestrictSUIDSGID=yes` | The agent and its children cannot create setuid or setgid files.
+`LockPersonality=yes` | The execution domain cannot be changed.
+
+Directives deliberately omitted:
+
+- `RestrictNamespaces`: set to `no` and left that way.  Docker build and compose helpers may need to create namespaces, and a restriction fails in ways that are hard to diagnose.
+- `ProtectSystem=strict` (or `full`): the deploy script writes `.build-commit` and `.deployed-commit`, runs `git` in the clone, edits `deploy/.env` and the generated compose file, and `ensure_router_credentials_key_secret` creates and chowns a secret file.  Because the deployment root is configurable, a correct `ReadWritePaths=` list cannot be shipped in a fixed unit.  A site with a fixed root can add `ProtectSystem=strict` and `ReadWritePaths=` in a drop-in after testing.
+- `PrivateDevices`, `PrivateNetwork`, `IPAddressDeny=`, `RestrictAddressFamilies=`: the agent needs the Docker socket and, for `git fetch`, network access; address-family limits would need testing against the Docker CLI and `ssh-keygen` on each host.
+- `MemoryDenyWriteExecute`, `SystemCallFilter=`: not tried; the Docker CLI is a Go binary and a syscall allow-list needs per-host testing.
+- `User=`: not applicable; the agent needs root for the Docker socket and for chown of secrets.
+
+These directives were validated with `systemd-analyze verify` only.  They have not been run against a live Docker host; after `install-agent`, confirm with `systemctl status viegard-host-agent` and a test upgrade request, and check `journalctl -u viegard-host-agent` for permission errors.  Running `systemd-analyze security viegard-host-agent` shows the remaining exposure score.
+
 Operators request a host upgrade from **Configuration** -> **Upgrades** after step-up verification.  The page lists known targets from `vm`, registered satellite upgrade agents, and command history, and it accepts a validated new target for a newly configured satellite.  It shows recent command history across all targets, status, and the captured tail of the script output with terminal color sequences removed.  The command table refreshes itself in place on the operator's configured status-refresh interval, so a running upgrade's status, start and finish times, and output detail appear without a manual page reload.  While the VM upgrade runs, the admin UI may briefly disconnect because its own container is rebuilt and restarted; the refresher tolerates this and resumes on the next tick.  If no agent is installed or running for the chosen target, the command stays Pending; the UI flags Pending requests older than a few minutes so the operator can check the service.
 
 Requests are single-flight per target: a new request is rejected while an existing command for that target is Pending or Running.  After any finished command, the store enforces a 10-minute cooldown before accepting another request for the same target.  These checks are enforced in the command store, not only in the UI.
 
 Windows satellites use the same fixed-verb command table with per-satellite targets.  The Windows service claims only its configured target, starts the registered scheduled task for elevation, and reports completion after restart from its local state file and deployed-commit marker.  Configure the satellite-side agent through the installer workflow documented in [satellite-windows.md](satellite-windows.md).
 
+## Signed updates
+
+`upgrade` fast-forwards a mutable branch (`dev` or `main`) and then builds and starts containers as root.  Anyone who can push to that branch, or who can intercept the clone transport, therefore controls code that runs as root on the Docker host.  Signed updates remove that trust: the script builds only a commit (or annotated tag) whose SSH signature matches a key you listed in an allowed-signers file (D-0090).
+
+Verification is opt-in, because it needs a signing key and a maintained file.  It is recommended for every deployment.  Without it the script still works as before and prints `UNVERIFIED UPDATE` on each run.
+
+### Set up signing
+
+1. On the release maintainer's workstation, create an SSH signing key (a separate key from the login key is good practice) and tell git to sign with it:
+
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/viegard-signing -C "release signing"
+   git config --global gpg.format ssh
+   git config --global user.signingkey ~/.ssh/viegard-signing.pub
+   git config --global commit.gpgsign true     # sign every commit, or use git commit -S
+   git config --global tag.gpgsign true        # annotated tags are signed with git tag -s
+   ```
+
+2. Publish the public key out of band, not through the repository being verified.  On the deployment host, create `/etc/viegard/allowed_signers` with one line per trusted key:
+
+   ```text
+   release@example.com ssh-ed25519 AAAAC3...public-key-body...
+   ```
+
+   The first field is a principal name, then the key type and key.  Add `namespaces="git"` before the key type to limit the key to git signatures.  See `ALLOWED SIGNERS` in `man ssh-keygen` for the full format, including `valid-before` for key rotation.
+
+3. Lock the file down.  The script refuses a file that is not owned by root or that group or others can write:
+
+   ```bash
+   sudo chown root:root /etc/viegard/allowed_signers
+   sudo chmod 644 /etc/viegard/allowed_signers
+   ```
+
+4. The host needs `git` 2.34 or later and `ssh-keygen` (package `openssh-client`).  If either is missing the script stops before building.
+
+5. Make verification the default for this host, including upgrades run by the host agent (which calls `viegard-deploy.sh upgrade --yes` with no extra flags).  Create `/etc/viegard/update.conf`, owned by root and not group- or world-writable:
+
+   ```text
+   REQUIRE_SIGNED=1
+   ALLOWED_SIGNERS=/etc/viegard/allowed_signers
+   ```
+
+   Flags override `PIN` and `ALLOWED_SIGNERS`; a flag cannot turn `REQUIRE_SIGNED` off.
+
+### Behaviour
+
+```bash
+# Verify the tip of the tracked branch, then build it:
+sudo ./viegard-deploy.sh upgrade --require-signed
+
+# Deploy exactly one release tag or commit (the clone goes to a detached HEAD):
+sudo ./viegard-deploy.sh upgrade --require-signed --pin v1.4.0
+
+sudo ./viegard-deploy.sh upgrade --pin 0123456789abcdef0123456789abcdef01234567
+```
+
+- The target commit is resolved after `git fetch`, verified with `git verify-commit` (or `git verify-tag` for an annotated tag), and only then checked out.  The working tree is not touched when verification fails.
+- Verification fails closed.  A missing or loosely protected allowed-signers file, a missing `ssh-keygen`, an unsigned commit, or a signature from an unlisted key each abort the command with a non-zero exit code before `docker compose up --build`.
+- The verifier settings are passed with `git -c`, so a `gpg.*` value in the clone's own configuration cannot redirect verification.
+- A signature on the branch tip covers its history, because each commit hash includes its parent.  Signing every commit is still advised, so that any commit you later pin is also verifiable.
+- `--pin` accepts a full or abbreviated commit SHA or a tag name.  A full SHA or an annotated, signed tag is the strongest form.  A pinned deployment stays on that commit until you pass a different `--pin` or run `upgrade` without one (which returns to the branch tip).
+- `install` honours the same flags and verifies the clone before the first build.  Create the allowed-signers file before running it.
+
+The Windows satellite script has the same switches; see [satellite-windows.md](satellite-windows.md).
+
+## Pinning base images
+
+The Dockerfiles and `docker-compose.example.yml` use the moving tags `postgres:17` and `mcr.microsoft.com/dotnet/{sdk,aspnet,runtime}:10.0` by default, so a plain build works.  A moving tag can point at different content on each build.  To fix them to the content you reviewed, run this on the deployment host, which needs registry access:
+
+```bash
+sudo ./viegard-deploy.sh pin-images
+cd /opt/viegard-sentinel/deploy && docker compose config | grep -E 'image:|DOTNET_.*_IMAGE'
+sudo ./viegard-deploy.sh upgrade --force
+```
+
+- `pin-images` asks the registry for each tag's digest with `docker buildx imagetools inspect`, and falls back to `docker pull` followed by `docker image inspect` (RepoDigests) when buildx is not available.  It never guesses a digest; if any lookup fails, it writes nothing.
+- The result is a managed block in `deploy/.env` (`POSTGRES_IMAGE`, `DOTNET_SDK_IMAGE`, `DOTNET_ASPNET_IMAGE`, `DOTNET_RUNTIME_IMAGE`, each as `name:tag@sha256:...`).  Compose reads `.env` automatically, and `docker-compose.yml` passes the values to the Dockerfiles as build arguments (`ARG` before `FROM`).  Re-running the command replaces only that block.
+- A digest records what the registry served at that moment.  It does not show that the image is trustworthy; compare it with the publisher's release notes.
+- Pins do not update themselves.  Re-run `pin-images` on a schedule you choose (for example monthly, and when a base-image security advisory is published), review the result, and rebuild.
+- If you keep your own `docker-compose.yml` copied from an older example, add the `${...IMAGE:-...}` references and the `build.args` entries from the current example; otherwise the pins have no effect.
+- This script was written without Docker access.  It has been syntax-checked but not run against a registry; run it once and read the `.env` block before relying on it.
+
+### Build context
+
+The image build copies the whole repository into the builder (`COPY . .`) except what `.dockerignore` excludes.  It excludes `.git`, `docs/`, `tests/`, `tools/`, `bin/` and `obj/`, every `.env` file, `deploy/docker-compose.generated.yml`, and the runtime directories under `deploy/` (`secrets/`, `data/`, `backups/`, `certs/`), so operator settings and secrets cannot end up in builder layers.  `.build-commit` is deliberately kept, because the Dockerfiles stamp the build revision from it.  If you add a root-level file that the build needs, check that it is not matched by `.dockerignore`.
+
+## Updating safely
+
+Run through this list before each production upgrade.  It assumes the options described in "Signed updates" and "Pinning base images" are set up.
+
+1. Confirm the latest database dump is recent and has been restored at least once (see "Prove the backup with a restore drill").
+2. Run `sudo ./viegard-deploy.sh status` and record the clone and deployed commits, so you can roll back to them.
+3. Decide the target.  Prefer a signed release tag and `--pin <tag>`; otherwise the signed tip of the tracked branch.
+4. Make sure verification is on: `REQUIRE_SIGNED=1` in `/etc/viegard/update.conf` (or `--require-signed`).  Treat an `UNVERIFIED UPDATE` warning as a stop sign on production.
+5. Read what changed (`git -C /opt/viegard-sentinel log --oneline <deployed>..<target>`), including `DECISIONS.md` and any migration notes.
+6. If base images should change, run `pin-images`, review the `.env` block, and note the new digests.
+7. Run `sudo ./viegard-deploy.sh upgrade --require-signed [--pin <ref>]`.  A verification failure leaves the running stack untouched; do not retry with the flag removed.
+8. Check `status`: containers healthy, admin liveness OK, deployed commit equals the target.
+9. Check that `AllowedSources` still lists only the addresses you intend (see "Source address seen through a Docker published port"); a recreated Docker network can change the gateway address.
+10. To roll back, run `upgrade --require-signed --pin <previous-commit-or-tag>`.  A migration that already ran may need a database restore, so keep the dump from step 1 until you are satisfied.
 ## 1. Prepare secrets and directories
 
 Each secret is one file in `deploy/secrets/`; the file name is the secret name (D-0006).  These directories are gitignored and must never be committed.
@@ -341,6 +469,54 @@ Prefer a self-hosted VPN such as WireGuard for routine access.  Opening `Allowed
 
 `Viegard__Admin__AllowedSources__*` accepts bare IP addresses or CIDR ranges and uses the same semantics as syslog CIDR matching.  Empty list means loopback only.  Requests outside loopback and the configured ranges receive HTTP 403 with no body details and a warning log entry with sanitized values.
 
+#### Source address seen through a Docker published port
+
+**Status: UNVERIFIED.**  The points below come from reading the code and Docker's documented behaviour.  They were not tested, because this change was prepared without a Docker host.  Please confirm them on your host (see "Check what the container sees").
+
+What the code does (read directly):
+
+- `AdminAllowedSourceGate` (`src/Viegard.Application/Auth/AdminAllowedSourceGate.cs`) allows a request when `HttpContext.Connection.RemoteIpAddress` is a loopback address, or when it falls inside `AllowedSources`.  It runs on every request, including `/healthz`.
+- Forwarded headers are processed only in `proxy` exposure mode, and only from `Viegard__Admin__Proxy__TrustedNetworks__*`.  In `loopback` and `direct` mode `X-Forwarded-For` is ignored, so the gate sees the TCP peer address.
+- The example compose file publishes `127.0.0.1:8080:8080`, and `viegard-deploy.sh` (`admin_alive`) probes the address from `docker compose port viegard-admin 8080`, mapping `0.0.0.0` to `127.0.0.1`.
+
+What this means with Docker's default settings (`userland-proxy` enabled; not verified here):
+
+- A connection to `127.0.0.1:8080` on the host is forwarded into the container by Docker.  The container may see the source as the bridge network's gateway address (for example `172.18.0.1`), not `127.0.0.1`.  If so, the gate does not treat it as loopback.
+- With an empty `AllowedSources`, host-local access (including the `admin_alive` probe and `viegard-deploy.sh status`) would then receive HTTP 403.  If you see that, the container is not seeing loopback.
+- Operators often respond by allowing a broad range such as `172.16.0.0/12`.  Do not do that.  The range covers every Docker network on the host, so any container, and any local process that connects through the published port, would pass the gate.  Because the proxy replaces the real source, an `AllowedSources` entry for the gateway also admits every host-local process that can reach `127.0.0.1:8080`.  Combine it with the login, MFA, and your host access controls, and treat host-local users as trusted.
+
+What to configure:
+
+1. Find the gateway of the compose network, then allow only that single address:
+
+   ```bash
+   docker network inspect viegard_default --format '{{(index .IPAM.Config 0).Gateway}}'
+   ```
+
+   ```yaml
+   Viegard__Admin__AllowedSources__0: "172.18.0.1/32"
+   ```
+
+   Replace the network name with the one `docker compose ps` and `docker network ls` show for your project.  The gateway can change if the network is recreated, so re-check it after `docker compose down` and after Docker upgrades, or pin the subnet in the compose file with an `ipam` block.
+2. Add your real management addresses or VPN subnet as separate entries.  Remote clients reach the container from their own addresses only when the port is published beyond loopback (`direct` mode) or when a proxy sets `X-Forwarded-For` (`proxy` mode).
+3. Never use `172.16.0.0/12`, `172.17.0.0/16`, or `0.0.0.0/0` for this purpose.
+
+Options to consider if you want the gate to see real client addresses (not implemented; each needs testing on your host first):
+
+- Set `"userland-proxy": false` in `/etc/docker/daemon.json`.  Docker then uses iptables NAT for published ports, which normally keeps the original source address for remote clients.  Host-local connections to a loopback-published port behave differently between Docker versions, so test `curl http://127.0.0.1:8080/healthz` after the change.
+- Put a trusted reverse proxy in front, use `proxy` exposure mode, and list only the proxy's address in `Viegard__Admin__Proxy__TrustedNetworks__*`.  The gate then evaluates the `X-Forwarded-For` client address.
+- Use host networking (`network_mode: host`) for the admin service.  This removes the proxy hop, but it also removes the network isolation from the database container, so it needs a separate review and is not recommended as a default.
+
+##### Check what the container sees
+
+After any change, make a request from the host and read the warning the gate writes for rejected sources:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/healthz
+docker compose logs --tail 20 viegard-admin | grep 'non-allowed source'
+```
+
+The log line names the address the container saw.  That address, as a `/32`, is the value to allow.
 ### Session and IP binding options
 
 Setting | Default | Meaning

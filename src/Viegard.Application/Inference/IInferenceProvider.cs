@@ -1,3 +1,5 @@
+using Viegard.Application.Inference.Prompts;
+
 namespace Viegard.Application.Inference;
 
 /// <summary>
@@ -37,6 +39,8 @@ public sealed record InferenceRequest
     /// <summary>Identifier of the versioned prompt template to use.</summary>
     public required string TemplateId { get; init; }
 
+    public PromptTemplate? Template { get; init; }
+
     public required IReadOnlyList<PromptVariable> Variables { get; init; }
 
     /// <summary>Identifier of the JSON schema the output must validate against.</summary>
@@ -47,6 +51,10 @@ public sealed record InferenceRequest
     public double? Temperature { get; init; }
 
     public TimeSpan? Timeout { get; init; }
+
+    public string? Endpoint { get; init; }
+
+    public string? Model { get; init; }
 }
 
 /// <summary>Why an inference attempt failed.</summary>

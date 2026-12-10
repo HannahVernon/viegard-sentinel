@@ -25,12 +25,16 @@ public sealed class InMemoryRawObservationStore : IRawObservationStore
     private readonly ConcurrentDictionary<Guid, RawObservation> _observations = new();
     private readonly ConcurrentDictionary<string, string> _payloads = new();
 
-    public ValueTask AddAsync(RawObservation observation, string rawPayload, CancellationToken cancellationToken = default)
+    public ValueTask<bool> AddAsync(RawObservation observation, string rawPayload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(observation);
+        if (!_payloads.TryAdd(observation.PayloadReference, rawPayload))
+        {
+            return ValueTask.FromResult(false);
+        }
+
         _observations[observation.Id] = observation;
-        _payloads[observation.PayloadReference] = rawPayload;
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(true);
     }
 
     public ValueTask<RawObservation?> GetAsync(Guid id, CancellationToken cancellationToken = default) =>
@@ -53,6 +57,18 @@ public sealed class InMemoryEventStore : IEventStore
 
     public ValueTask<NormalizedEvent?> GetAsync(Guid id, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(_events.GetValueOrDefault(id));
+
+    public ValueTask<IReadOnlyDictionary<Guid, NormalizedEvent>> GetManyAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var items = ids
+            .Distinct()
+            .Where(id => _events.ContainsKey(id))
+            .ToDictionary(id => id, id => _events[id]);
+        return ValueTask.FromResult<IReadOnlyDictionary<Guid, NormalizedEvent>>(items);
+    }
 
     public ValueTask<KeysetPage<NormalizedEvent>> ListPageAsync(
         Guid? beforeId,
@@ -95,11 +111,47 @@ public sealed class InMemoryIncidentStore : IIncidentStore
     public ValueTask<Incident?> GetAsync(Guid id, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(_incidents.GetValueOrDefault(id));
 
+    public ValueTask<IReadOnlyDictionary<Guid, Incident>> GetManyAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var items = ids
+            .Distinct()
+            .Where(id => _incidents.ContainsKey(id))
+            .ToDictionary(id => id, id => _incidents[id]);
+        return ValueTask.FromResult<IReadOnlyDictionary<Guid, Incident>>(items);
+    }
+
     public ValueTask<Incident?> FindOpenByCorrelationKeyAsync(string correlationKey, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(_incidents.Values
             .Where(i => i.State == IncidentState.Open && i.CorrelationKey == correlationKey)
             .OrderByDescending(i => i.WindowEnd)
             .FirstOrDefault());
+
+    public ValueTask<Incident?> FindCoalescibleByCorrelationKeyAsync(
+        string correlationKey,
+        DateTimeOffset asOf,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(_incidents.Values
+            .Where(i => i.State != IncidentState.Closed
+                && i.CorrelationKey == correlationKey
+                && i.CoalesceUntil.HasValue
+                && i.CoalesceUntil.Value >= asOf)
+            .OrderByDescending(i => i.WindowEnd)
+            .FirstOrDefault());
+
+    public ValueTask<IReadOnlyList<Incident>> ListCoalescingReadyAsync(
+        DateTimeOffset asOf,
+        int limit,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult<IReadOnlyList<Incident>>(_incidents.Values
+            .Where(i => i.State != IncidentState.Closed
+                && i.CoalesceUntil.HasValue
+                && i.CoalesceUntil.Value < asOf)
+            .OrderBy(i => i.CoalesceUntil!.Value)
+            .Take(Math.Max(1, limit))
+            .ToList());
 
     public ValueTask<IReadOnlyList<Incident>> FindByEventIdAsync(Guid eventId, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult<IReadOnlyList<Incident>>(_incidents.Values
@@ -149,6 +201,21 @@ public sealed class InMemoryClassificationStore : IClassificationStore
     public ValueTask<Classification?> GetAsync(Guid id, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(_classifications.GetValueOrDefault(id));
 
+    public ValueTask<IReadOnlyDictionary<Guid, Classification>> GetManyAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var items = ids
+            .Distinct()
+            .Where(id => _classifications.ContainsKey(id))
+            .ToDictionary(id => id, id => _classifications[id]);
+        return ValueTask.FromResult<IReadOnlyDictionary<Guid, Classification>>(items);
+    }
+
+    internal int? TryGetSeverity(Guid id) =>
+        _classifications.TryGetValue(id, out var classification) ? classification.Severity : null;
+
     public ValueTask<IReadOnlyList<Classification>> ListForSubjectAsync(
         ClassificationSubjectKind subjectKind,
         Guid subjectId,
@@ -167,7 +234,14 @@ public sealed class InMemoryClassificationStore : IClassificationStore
 
 public sealed class InMemoryDecisionStore : IDecisionStore
 {
+    private readonly object _sync = new();
     private readonly ConcurrentDictionary<Guid, Decision> _decisions = new();
+    private readonly InMemoryClassificationStore? _classifications;
+
+    public InMemoryDecisionStore(InMemoryClassificationStore? classifications = null)
+    {
+        _classifications = classifications;
+    }
 
     public ValueTask AddAsync(Decision decision, CancellationToken cancellationToken = default)
     {
@@ -194,11 +268,11 @@ public sealed class InMemoryDecisionStore : IDecisionStore
         ListSort<DecisionSortColumn>? sort = null,
         CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(InMemoryPaging.Page(
-            InMemoryPaging.ApplyFilter(_decisions.Values, filter),
+            ApplySeverityFilter(InMemoryPaging.ApplyFilter(_decisions.Values, filter), filter),
             beforeId,
             pageSize,
             d => d.Id,
-            InMemoryPaging.DecisionComparison(sort)));
+            Comparison(sort)));
 
     public ValueTask<Guid?> GetPageCursorAsync(
         int pageNumber,
@@ -207,16 +281,153 @@ public sealed class InMemoryDecisionStore : IDecisionStore
         ListSort<DecisionSortColumn>? sort = null,
         CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(InMemoryPaging.PageCursor(
-            InMemoryPaging.ApplyFilter(_decisions.Values, filter),
+            ApplySeverityFilter(InMemoryPaging.ApplyFilter(_decisions.Values, filter), filter),
             pageNumber,
             pageSize,
             d => d.Id,
-            InMemoryPaging.DecisionComparison(sort)));
+            Comparison(sort)));
+
+    private int SeverityOf(Decision decision) =>
+        _classifications?.TryGetSeverity(decision.ClassificationId) ?? 0;
+
+    private IEnumerable<Decision> ApplySeverityFilter(IEnumerable<Decision> source, DecisionListFilter? filter)
+    {
+        var query = source;
+        if (filter?.MinSeverity is { } minSeverity)
+        {
+            query = query.Where(d => _classifications?.TryGetSeverity(d.ClassificationId) is { } severity && severity >= minSeverity);
+        }
+
+        if (filter?.MaxSeverity is { } maxSeverity)
+        {
+            query = query.Where(d => _classifications?.TryGetSeverity(d.ClassificationId) is { } severity && severity <= maxSeverity);
+        }
+
+        if (filter?.UnreviewedOnly == true)
+        {
+            query = query.Where(d => d.ReviewedAt is null && d.SupersededAt is null);
+        }
+
+        return query;
+    }
+
+    private Comparison<Decision>? Comparison(ListSort<DecisionSortColumn>? sort) =>
+        sort is { Column: DecisionSortColumn.Severity, Direction: SortDirection.Asc or SortDirection.Desc } severitySort
+            ? InMemoryPaging.CompareBy<Decision, int>(SeverityOf, d => d.Id, severitySort.Direction)
+            : InMemoryPaging.DecisionComparison(sort);
+
+    public ValueTask<Decision?> TryReviewAsync(
+        Guid id,
+        DecisionReviewOutcome outcome,
+        string reviewedBy,
+        DateTimeOffset reviewedAt,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            if (!_decisions.TryGetValue(id, out var decision)
+                || decision.Outcome != DecisionOutcome.RequireApproval
+                || decision.ReviewedAt is not null
+                || decision.SupersededAt is not null)
+            {
+                return ValueTask.FromResult<Decision?>(null);
+            }
+
+            var reviewed = decision with
+            {
+                ReviewedBy = reviewedBy.Trim(),
+                ReviewedAt = reviewedAt.ToUniversalTime(),
+                ReviewOutcome = outcome,
+            };
+            _decisions[id] = reviewed;
+            return ValueTask.FromResult<Decision?>(reviewed);
+        }
+    }
+
+    public ValueTask<Decision?> TrySupersedeAsync(
+        Guid id,
+        Guid supersededByDecisionId,
+        DateTimeOffset supersededAt,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            if (!_decisions.TryGetValue(id, out var decision)
+                || decision.Outcome != DecisionOutcome.RequireApproval
+                || decision.ReviewedAt is not null
+                || decision.SupersededAt is not null)
+            {
+                return ValueTask.FromResult<Decision?>(null);
+            }
+
+            var superseded = decision with
+            {
+                SupersededAt = supersededAt.ToUniversalTime(),
+                SupersededByDecisionId = supersededByDecisionId,
+            };
+            _decisions[id] = superseded;
+            return ValueTask.FromResult<Decision?>(superseded);
+        }
+    }
+
+    public ValueTask<int> BulkRejectUnreviewedAsync(
+        int maxSeverity,
+        string reviewedBy,
+        DateTimeOffset reviewedAt,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            var rejected = 0;
+            foreach (var decision in _decisions.Values)
+            {
+                if (decision.Outcome != DecisionOutcome.RequireApproval
+                    || decision.ReviewedAt is not null
+                    || decision.SupersededAt is not null
+                    || _classifications?.TryGetSeverity(decision.ClassificationId) is not { } severity
+                    || severity > maxSeverity)
+                {
+                    continue;
+                }
+
+                _decisions[decision.Id] = decision with
+                {
+                    ReviewedBy = reviewedBy.Trim(),
+                    ReviewedAt = reviewedAt.ToUniversalTime(),
+                    ReviewOutcome = DecisionReviewOutcome.Rejected,
+                };
+                rejected++;
+            }
+
+            return ValueTask.FromResult(rejected);
+        }
+    }
+
+    public ValueTask<int> CountUnreviewedAtOrBelowAsync(
+        int maxSeverity,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(_decisions.Values.Count(decision =>
+            decision.Outcome == DecisionOutcome.RequireApproval
+            && decision.ReviewedAt is null
+            && decision.SupersededAt is null
+            && _classifications?.TryGetSeverity(decision.ClassificationId) is { } severity
+            && severity <= maxSeverity));
 }
 
 public sealed class InMemoryActionStore : IActionStore
 {
     private readonly ConcurrentDictionary<Guid, ActionRecord> _actions = new();
+
+    public ValueTask AddAsync(ActionRecord actionRecord, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actionRecord);
+        if (!_actions.TryAdd(actionRecord.Id, actionRecord))
+        {
+            throw new InvalidOperationException($"Action {actionRecord.Id} already exists.");
+        }
+
+        return ValueTask.CompletedTask;
+    }
 
     public ValueTask UpsertAsync(ActionRecord actionRecord, CancellationToken cancellationToken = default)
     {
@@ -227,6 +438,21 @@ public sealed class InMemoryActionStore : IActionStore
 
     public ValueTask<ActionRecord?> GetAsync(Guid id, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(_actions.GetValueOrDefault(id));
+
+    public ValueTask<IReadOnlyList<ActionRecord>> ListRecentByProviderAsync(
+        string providerId,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 200);
+        return ValueTask.FromResult<IReadOnlyList<ActionRecord>>(
+            _actions.Values
+                .Where(action => string.Equals(action.ProviderId, providerId, StringComparison.Ordinal))
+                .OrderByDescending(action => action.RequestedAt)
+                .ThenByDescending(action => action.Id)
+                .Take(safeLimit)
+                .ToList());
+    }
 }
 
 public sealed class InMemoryCorrectionStore : ICorrectionStore
@@ -690,10 +916,18 @@ public sealed class InMemoryAdminUserStore : IAdminUserStore
                 preferences.StatusRefreshSeconds,
                 AdminUserPreferences.MinStatusRefreshSeconds,
                 AdminUserPreferences.MaxStatusRefreshSeconds),
+            DecisionsView = ClampDecisionsView(preferences.DecisionsView),
             UpdatedAt = preferences.UpdatedAt.ToUniversalTime(),
         };
         return ValueTask.CompletedTask;
     }
+
+    private static string ClampDecisionsView(string? view) =>
+        string.IsNullOrEmpty(view)
+            ? string.Empty
+            : view.Length <= AdminUserPreferences.MaxDecisionsViewLength
+                ? view
+                : view[..AdminUserPreferences.MaxDecisionsViewLength];
 
     private static string NormalizeUsername(string username) =>
         username.Trim().ToLowerInvariant();
@@ -706,6 +940,70 @@ public sealed class InMemoryAdminUserStore : IAdminUserStore
         CredentialId = credential.CredentialId.ToArray(),
         PublicKey = credential.PublicKey.ToArray(),
     };
+}
+
+public sealed class InMemoryAppPasswordStore : IAppPasswordStore
+{
+    private readonly object _sync = new();
+    private readonly ConcurrentDictionary<Guid, AppPassword> _appPasswords = new();
+
+    public ValueTask CreateAsync(AppPassword appPassword, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(appPassword);
+        lock (_sync)
+        {
+            if (_appPasswords.Values.Any(existing => existing.LookupKey == appPassword.LookupKey))
+            {
+                throw new InvalidOperationException($"App password lookup key '{appPassword.LookupKey}' already exists.");
+            }
+
+            if (!_appPasswords.TryAdd(appPassword.Id, appPassword))
+            {
+                throw new InvalidOperationException($"App password {appPassword.Id} already exists.");
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<IReadOnlyList<AppPassword>> ListForUserAsync(Guid userId, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult<IReadOnlyList<AppPassword>>(_appPasswords.Values
+            .Where(appPassword => appPassword.UserId == userId)
+            .OrderByDescending(appPassword => appPassword.CreatedAt)
+            .ToList());
+
+    public ValueTask<AppPassword?> GetByLookupKeyAsync(string lookupKey, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(_appPasswords.Values
+            .FirstOrDefault(appPassword => appPassword.LookupKey == lookupKey));
+
+    public ValueTask<bool> RevokeAsync(Guid id, Guid userId, DateTimeOffset revokedAt, CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            if (!_appPasswords.TryGetValue(id, out var appPassword)
+                || appPassword.UserId != userId
+                || appPassword.RevokedAt is not null)
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            _appPasswords[id] = appPassword with { RevokedAt = revokedAt.ToUniversalTime() };
+            return ValueTask.FromResult(true);
+        }
+    }
+
+    public ValueTask UpdateLastUsedAsync(Guid id, DateTimeOffset lastUsedAt, CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            if (_appPasswords.TryGetValue(id, out var appPassword))
+            {
+                _appPasswords[id] = appPassword with { LastUsedAt = lastUsedAt.ToUniversalTime() };
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
 }
 
 public sealed class InMemoryAdminSessionStore : IAdminSessionStore
@@ -1039,7 +1337,7 @@ internal static class InMemoryPaging
         };
     }
 
-    private static Comparison<T> CompareBy<T, TKey>(
+    internal static Comparison<T> CompareBy<T, TKey>(
         Func<T, TKey> getKey,
         Func<T, Guid> getId,
         SortDirection direction,

@@ -14,6 +14,8 @@ Create a directory with one file per secret (contents are the secret values; loc
 New-Item -ItemType Directory -Path C:\temp\viegard-local-secrets -Force | Out-Null
 Set-Content -Path C:\temp\viegard-local-secrets\viegard-db-password -Value 'replace-with-local-password' -NoNewline
 Set-Content -Path C:\temp\viegard-local-secrets\viegard-admin-bootstrap-password -Value 'replace-with-a-20-character-local-password' -NoNewline
+[Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) |
+    Set-Content -Path C:\temp\viegard-local-secrets\viegard-router-credentials-key -NoNewline
 ```
 
 ## Empty admin UI with in-memory persistence
@@ -33,6 +35,13 @@ dotnet run --project .\src\Viegard.AdminApi --no-launch-profile
 ```
 
 Open `http://127.0.0.1:8080` or the URL printed by Kestrel.  The admin pages should load after bootstrap login, password change, and TOTP enrollment.
+
+### UI screenshot harness
+
+With the in-memory instance above running, `tools/ui-check` can walk every
+admin page at phone and desktop viewports and save screenshots - use it to
+verify layout changes by looking at rendered pages.  See
+`tools/ui-check/README.md` for setup and usage.
 
 ## Shared local PostgreSQL for end-to-end data
 
@@ -108,3 +117,7 @@ $client.Dispose()
 ```
 
 After a few seconds, check `/events`, `/incidents`, `/decisions`, `/audit`, `/queues`, and `/signatures`.  The aftership request should produce custom-signature evidence, then deterministic classification and a dry-run policy decision.
+
+Custom signatures entered on `/signatures` use literal, case-insensitive linear string matching.  They are not regular expressions; regex characters are matched as typed.  `ContainsAll` requires the primary pattern and every filled additional required pattern, up to three terms total, and `ContainsAll` with no additional terms behaves like `Contains`.  The Preview matches button validates the unsaved form values, scans up to 10,000 recent stored events with the same matcher used by the pipeline, and reports the scanned window so the result is not presented as a full-history count.  Preview requires a fresh step-up, like saving a signature.
+
+The `EventKind` target matches the namespaced kind name of any event instead of an HTTP field: `mdaemon/ScreeningBlocked`, `mdaemon/IpBlocked`, `admin/LoginFailed`, `http/request`, and so on.  A `Prefix` match on `mdaemon/` selects the whole source family.  Evidence weights up to 5.0 are allowed; because deterministic confidence is total incident evidence divided by 5, a weight of 3.0 or more lets a single matched event reach the 0.7 review gate and produce a Require-approval decision on its own.

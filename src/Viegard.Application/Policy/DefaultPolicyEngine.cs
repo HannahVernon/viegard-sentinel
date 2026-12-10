@@ -22,6 +22,7 @@ public static class PolicyGuardrailNames
 
 public sealed class DefaultPolicyEngine(
     IOptions<PolicyOptions> options,
+    PolicyThresholdSource thresholdSource,
     ProtectedAddressList protectedAddresses,
     IIncidentStore incidentStore,
     IEventStore eventStore,
@@ -41,7 +42,7 @@ public sealed class DefaultPolicyEngine(
         var policyOptions = options.Value;
         var guardrails = new List<GuardrailEvaluation>();
         var rationale = new List<string>();
-        var outcome = DecisionOutcome.Permit;
+        var outcome = DecisionOutcome.ActionAuthorized;
         var denied = false;
         string? targetIp = null;
         Incident? targetIncident = null;
@@ -51,8 +52,8 @@ public sealed class DefaultPolicyEngine(
         if (context.EmergencyStop)
         {
             guardrails.Add(Fail(PolicyGuardrailNames.EmergencyStop, "Emergency stop is engaged."));
-            rationale.Add("Emergency stop engaged; automated action denied.");
-            outcome = DecisionOutcome.Deny;
+            rationale.Add("Emergency stop engaged; decision is record-only.");
+            outcome = DecisionOutcome.RecordOnly;
             denied = true;
         }
         else
@@ -62,7 +63,7 @@ public sealed class DefaultPolicyEngine(
 
         if (denied)
         {
-            guardrails.Add(Skipped(PolicyGuardrailNames.ProtectedAddress, "Skipped because emergency stop already denied action."));
+            guardrails.Add(Skipped(PolicyGuardrailNames.ProtectedAddress, "Skipped because emergency stop already made the decision record-only."));
         }
         else
         {
@@ -70,7 +71,7 @@ public sealed class DefaultPolicyEngine(
             targetIp = target.Ip;
             targetIncident = target.Incident;
 
-            if (target.Kind == TargetIpKind.NotApplicable)
+            if (target.Kind == IncidentTargetIpKind.NotApplicable)
             {
                 guardrails.Add(Pass(PolicyGuardrailNames.ProtectedAddress, target.Detail));
             }
@@ -81,8 +82,8 @@ public sealed class DefaultPolicyEngine(
                     targetIp is null
                         ? $"{target.Detail}  Treating target as protected fail-closed."
                         : $"Target IP {targetIp} is protected or unparseable."));
-                rationale.Add("Protected-address guardrail denied automated action.");
-                outcome = DecisionOutcome.Deny;
+                rationale.Add("Protected-address guardrail made the decision record-only.");
+                outcome = DecisionOutcome.RecordOnly;
                 denied = true;
             }
             else
@@ -93,7 +94,7 @@ public sealed class DefaultPolicyEngine(
 
         if (denied)
         {
-            guardrails.Add(Skipped(PolicyGuardrailNames.Allowlist, "Skipped because action is already denied."));
+            guardrails.Add(Skipped(PolicyGuardrailNames.Allowlist, "Skipped because the decision is already record-only."));
         }
         else
         {
@@ -101,8 +102,8 @@ public sealed class DefaultPolicyEngine(
             if (allowlistMatched)
             {
                 guardrails.Add(Fail(PolicyGuardrailNames.Allowlist, allowlistDetail));
-                rationale.Add("Allowlist guardrail denied automated action.");
-                outcome = DecisionOutcome.Deny;
+                rationale.Add("Allowlist guardrail made the decision record-only.");
+                outcome = DecisionOutcome.RecordOnly;
                 denied = true;
             }
             else
@@ -113,11 +114,14 @@ public sealed class DefaultPolicyEngine(
 
         if (denied)
         {
-            guardrails.Add(Skipped(PolicyGuardrailNames.Thresholds, "Skipped because action is already denied."));
+            guardrails.Add(Skipped(PolicyGuardrailNames.Thresholds, "Skipped because the decision is already record-only."));
         }
         else
         {
-            var threshold = EvaluateThresholds(classification, policyOptions);
+            var threshold = EvaluateThresholds(
+                classification,
+                policyOptions,
+                thresholdSource.CurrentValues(policyOptions));
             outcome = threshold.Outcome;
             guardrails.Add(new GuardrailEvaluation
             {
@@ -126,16 +130,16 @@ public sealed class DefaultPolicyEngine(
                 Detail = threshold.Detail,
             });
             rationale.Add(threshold.Rationale);
-            denied = outcome == DecisionOutcome.Deny;
+            denied = outcome == DecisionOutcome.RecordOnly;
         }
 
-        if (denied || outcome != DecisionOutcome.Permit || targetIp is null)
+        if (denied || outcome != DecisionOutcome.ActionAuthorized || targetIp is null)
         {
             guardrails.Add(Skipped(
                 PolicyGuardrailNames.RepeatOffender,
                 denied
-                    ? "Skipped because action is denied."
-                    : "Skipped because no automatic IP action is currently permitted."));
+                    ? "Skipped because the decision is record-only."
+                    : "Skipped because no automatic IP action is currently authorized."));
         }
         else
         {
@@ -169,13 +173,13 @@ public sealed class DefaultPolicyEngine(
         }
 
         var rateCapBreached = false;
-        if (denied || outcome != DecisionOutcome.Permit)
+        if (denied || outcome != DecisionOutcome.ActionAuthorized)
         {
             guardrails.Add(Skipped(
                 PolicyGuardrailNames.RateCaps,
                 denied
-                    ? "Skipped because action is denied."
-                    : "Skipped because no automatic action is currently permitted."));
+                    ? "Skipped because the decision is record-only."
+                    : "Skipped because no automatic action is currently authorized."));
         }
         else
         {
@@ -184,7 +188,11 @@ public sealed class DefaultPolicyEngine(
                 || counts.LastDay >= policyOptions.MaxAutoActionsPerDay;
             if (rateCapBreached)
             {
-                await guardrailStateStore.SetCircuitBreakerOpenAsync(true, cancellationToken).ConfigureAwait(false);
+                // The cap is a rolling-window throttle: it demotes to
+                // RequireApproval while over the cap and self-recovers as
+                // the window rolls off.  It deliberately does NOT latch the
+                // circuit breaker (operator decision 2026-09-18); the
+                // breaker remains reserved for consecutive action failures.
                 guardrails.Add(Fail(
                     PolicyGuardrailNames.RateCaps,
                     $"Auto-action cap reached: {counts.LastHour}/{policyOptions.MaxAutoActionsPerHour} in the last hour, {counts.LastDay}/{policyOptions.MaxAutoActionsPerDay} in the last day."));
@@ -201,7 +209,7 @@ public sealed class DefaultPolicyEngine(
 
         if (denied)
         {
-            guardrails.Add(Skipped(PolicyGuardrailNames.CircuitBreaker, "Skipped because action is denied."));
+            guardrails.Add(Skipped(PolicyGuardrailNames.CircuitBreaker, "Skipped because the decision is record-only."));
         }
         else
         {
@@ -219,9 +227,7 @@ public sealed class DefaultPolicyEngine(
             {
                 guardrails.Add(Fail(
                     PolicyGuardrailNames.CircuitBreaker,
-                    rateCapBreached
-                        ? "Circuit breaker is open after a rate-cap breach."
-                        : $"Circuit breaker is open; consecutive action failures: {consecutiveFailures}."));
+                    $"Circuit breaker is open; consecutive action failures: {consecutiveFailures}."));
                 rationale.Add("Circuit breaker open; manual approval required.");
                 outcome = DecisionOutcome.RequireApproval;
             }
@@ -233,21 +239,28 @@ public sealed class DefaultPolicyEngine(
             }
         }
 
-        if (outcome == DecisionOutcome.Deny)
+        if (outcome == DecisionOutcome.RecordOnly)
         {
-            guardrails.Add(Pass(PolicyGuardrailNames.PostureOverlay, "No posture overlay applied because action is denied."));
+            guardrails.Add(Pass(PolicyGuardrailNames.PostureOverlay, "No posture overlay applied because the decision is record-only."));
         }
         else
         {
             var beforeOverlay = outcome;
-            if (context.ManualApprovalMode)
-            {
-                outcome = DecisionOutcome.RequireApproval;
-            }
-
+            // Dry-run is applied first and manual-approval second, so manual
+            // approval mode captures every would-be action for operator
+            // review even while the dry-run posture is active.  Dry-run is
+            // enforced again at action dispatch, so an action approved under
+            // dry-run posture composes the router calls without applying
+            // them.  This ordering lets the approval flow be exercised end
+            // to end before enforcement is enabled (D-0038).
             if (context.DryRun)
             {
                 outcome = DecisionOutcome.DryRun;
+            }
+
+            if (context.ManualApprovalMode)
+            {
+                outcome = DecisionOutcome.RequireApproval;
             }
 
             if (outcome == beforeOverlay)
@@ -258,12 +271,12 @@ public sealed class DefaultPolicyEngine(
             {
                 guardrails.Add(Fail(
                     PolicyGuardrailNames.PostureOverlay,
-                    $"Posture overlay changed {beforeOverlay} to {outcome}.  ManualApprovalMode={context.ManualApprovalMode}; DryRun={context.DryRun}."));
-                rationale.Add($"Posture overlay changed decision from {beforeOverlay} to {outcome}.");
+                    $"Posture overlay changed {OutcomeLabel(beforeOverlay)} to {OutcomeLabel(outcome)}.  ManualApprovalMode={context.ManualApprovalMode}; DryRun={context.DryRun}."));
+                rationale.Add($"Posture overlay changed decision from {OutcomeLabel(beforeOverlay)} to {OutcomeLabel(outcome)}.");
             }
         }
 
-        if (outcome is DecisionOutcome.Permit or DecisionOutcome.DryRun)
+        if (outcome is DecisionOutcome.ActionAuthorized or DecisionOutcome.DryRun)
         {
             rationale.Add($"Recommended action duration: {FormatDuration(recommendedDuration)}.");
         }
@@ -278,6 +291,15 @@ public sealed class DefaultPolicyEngine(
             Rationale = string.Join(' ', rationale),
             Guardrails = guardrails,
             CreatedAt = now,
+            // Carried structurally so the automatic dispatcher acts on the
+            // exact target and duration the engine evaluated; approval-flow
+            // outcomes re-derive at review time as before.
+            AuthorizedTargetIp = outcome is DecisionOutcome.ActionAuthorized or DecisionOutcome.DryRun
+                ? targetIp
+                : null,
+            RecommendedActionDuration = outcome is DecisionOutcome.ActionAuthorized or DecisionOutcome.DryRun
+                ? recommendedDuration
+                : null,
         };
     }
 
@@ -285,87 +307,68 @@ public sealed class DefaultPolicyEngine(
         Classification classification,
         CancellationToken cancellationToken)
     {
-        if (classification.SubjectKind == ClassificationSubjectKind.MailMessage)
-        {
-            return TargetIpResult.NotApplicable("Mail-message subjects have no policy target IP; protected-address guardrail skipped.");
-        }
-
-        var incident = await incidentStore.GetAsync(classification.SubjectId, cancellationToken).ConfigureAwait(false);
-        if (incident is null)
-        {
-            return TargetIpResult.Unavailable($"Incident {classification.SubjectId} was not found.");
-        }
-
-        const string prefix = "ip=";
-        if (!incident.CorrelationKey.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-        {
-            return TargetIpResult.Unavailable(
-                $"Incident {incident.Id} correlation key does not start with the expected '{prefix}' prefix.");
-        }
-
-        var end = incident.CorrelationKey.IndexOf('|', prefix.Length);
-        var ip = end < 0
-            ? incident.CorrelationKey[prefix.Length..].Trim()
-            : incident.CorrelationKey[prefix.Length..end].Trim();
-
-        return string.IsNullOrWhiteSpace(ip)
-            ? TargetIpResult.Unavailable($"Incident {incident.Id} correlation key has an empty IP value.")
-            : TargetIpResult.Found(ip, incident);
+        var incident = classification.SubjectKind == ClassificationSubjectKind.Incident
+            ? await incidentStore.GetAsync(classification.SubjectId, cancellationToken).ConfigureAwait(false)
+            : null;
+        return TargetIpResult.From(IncidentTargetIp.TryDerive(classification, incident));
     }
 
-    private static ThresholdDecision EvaluateThresholds(Classification classification, PolicyOptions options)
+    private static ThresholdDecision EvaluateThresholds(
+        Classification classification,
+        PolicyOptions options,
+        PolicyThresholdValues thresholds)
     {
         if (classification.Model is not null)
         {
-            if (classification.Confidence >= options.AiActionConfidence
-                && classification.Severity >= options.AiActionMinSeverity)
+            if (classification.Confidence >= thresholds.ActionConfidence
+                && classification.Severity >= thresholds.ActionMinSeverity)
             {
                 return new ThresholdDecision(
-                    DecisionOutcome.Permit,
+                    DecisionOutcome.ActionAuthorized,
                     true,
-                    $"AI gate passed: confidence {classification.Confidence:0.###} >= {options.AiActionConfidence:0.###} and severity {classification.Severity} >= {options.AiActionMinSeverity}.",
+                    $"AI gate passed: confidence {classification.Confidence:0.###} >= {thresholds.ActionConfidence:0.###} and severity {classification.Severity} >= {thresholds.ActionMinSeverity}.",
                     "AI classification met the automatic-action band.");
             }
 
-            if (classification.Confidence >= options.AiReviewConfidence
-                && classification.Severity >= options.AiActionMinSeverity)
+            if (classification.Confidence >= thresholds.ReviewConfidence
+                && classification.Severity >= thresholds.ActionMinSeverity)
             {
                 return new ThresholdDecision(
                     DecisionOutcome.RequireApproval,
                     true,
-                    $"AI gate is in the review band: confidence {classification.Confidence:0.###}, severity {classification.Severity}.",
+                    $"AI gate is in the review band: confidence {classification.Confidence:0.###} >= {thresholds.ReviewConfidence:0.###}, severity {classification.Severity} >= {thresholds.ActionMinSeverity}.",
                     "AI classification is flagged for review.");
             }
 
             return new ThresholdDecision(
-                DecisionOutcome.Deny,
+                DecisionOutcome.RecordOnly,
                 false,
-                $"AI gate is below the review band: confidence {classification.Confidence:0.###}, severity {classification.Severity}.",
+                $"AI gate is below the review band: confidence {classification.Confidence:0.###}, severity {classification.Severity}; review requires confidence >= {thresholds.ReviewConfidence:0.###} and severity >= {thresholds.ActionMinSeverity}.",
                 "AI classification is record-only.");
         }
 
-        if (classification.Confidence >= options.AiActionConfidence)
+        if (classification.Confidence >= thresholds.ActionConfidence)
         {
             return new ThresholdDecision(
-                DecisionOutcome.Permit,
+                DecisionOutcome.ActionAuthorized,
                 true,
-                $"Deterministic gate passed: normalized evidence confidence {classification.Confidence:0.###} >= {options.AiActionConfidence:0.###}.  Raw evidence threshold {options.EvidenceScoreBlockThreshold:0.###} is applied upstream by detection.",
+                $"Deterministic gate passed: normalized evidence confidence {classification.Confidence:0.###} >= {thresholds.ActionConfidence:0.###}.  Raw evidence threshold {options.EvidenceScoreBlockThreshold:0.###} is applied upstream by detection.",
                 $"Deterministic classification met the automatic-action band; raw evidence threshold {options.EvidenceScoreBlockThreshold:0.###} is applied upstream.");
         }
 
-        if (classification.Confidence >= options.AiReviewConfidence)
+        if (classification.Confidence >= thresholds.ReviewConfidence)
         {
             return new ThresholdDecision(
                 DecisionOutcome.RequireApproval,
                 true,
-                $"Deterministic gate is in the review band: normalized evidence confidence {classification.Confidence:0.###}.  Raw evidence threshold {options.EvidenceScoreBlockThreshold:0.###} is applied upstream by detection.",
+                $"Deterministic gate is in the review band: normalized evidence confidence {classification.Confidence:0.###} >= {thresholds.ReviewConfidence:0.###}.  Raw evidence threshold {options.EvidenceScoreBlockThreshold:0.###} is applied upstream by detection.",
                 $"Deterministic classification is flagged for review; raw evidence threshold {options.EvidenceScoreBlockThreshold:0.###} is applied upstream.");
         }
 
         return new ThresholdDecision(
-            DecisionOutcome.Deny,
+            DecisionOutcome.RecordOnly,
             false,
-            $"Deterministic gate is below the review band: normalized evidence confidence {classification.Confidence:0.###}.",
+            $"Deterministic gate is below the review band: normalized evidence confidence {classification.Confidence:0.###}; review requires confidence >= {thresholds.ReviewConfidence:0.###}.",
             "Deterministic classification is record-only.");
     }
 
@@ -457,23 +460,19 @@ public sealed class DefaultPolicyEngine(
     private static string FormatDuration(TimeSpan value) =>
         value.ToString(value.TotalDays >= 1 ? @"d\.hh\:mm\:ss" : @"hh\:mm\:ss");
 
-    private enum TargetIpKind
+    private static string OutcomeLabel(DecisionOutcome outcome) => outcome switch
     {
-        Found,
-        NotApplicable,
-        Unavailable,
-    }
+        DecisionOutcome.ActionAuthorized => "Action authorized",
+        DecisionOutcome.RecordOnly => "Record only",
+        DecisionOutcome.RequireApproval => "Require approval",
+        DecisionOutcome.DryRun => "Dry run",
+        _ => outcome.ToString(),
+    };
 
-    private sealed record TargetIpResult(TargetIpKind Kind, string? Ip, Incident? Incident, string Detail)
+    private sealed record TargetIpResult(IncidentTargetIpKind Kind, string? Ip, Incident? Incident, string Detail)
     {
-        public static TargetIpResult Found(string ip, Incident incident) =>
-            new(TargetIpKind.Found, ip, incident, $"Target IP {ip} resolved from incident {incident.Id}.");
-
-        public static TargetIpResult NotApplicable(string detail) =>
-            new(TargetIpKind.NotApplicable, null, null, detail);
-
-        public static TargetIpResult Unavailable(string detail) =>
-            new(TargetIpKind.Unavailable, null, null, detail);
+        public static TargetIpResult From(IncidentTargetIpResult result) =>
+            new(result.Kind, result.Ip, result.Incident, result.Detail);
     }
 
     private sealed record ThresholdDecision(

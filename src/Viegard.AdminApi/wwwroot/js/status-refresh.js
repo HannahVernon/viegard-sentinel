@@ -93,12 +93,17 @@
                     light.textContent = row.light;
                 }
 
-                ["queuesReported", "lastCaptured"].forEach(name => {
+                ["queuesReported", "lastCaptured", "version", "started"].forEach(name => {
                     const cell = tr.querySelector('[data-inst-cell="' + name + '"]');
                     if (cell && row[name] !== undefined && row[name] !== null) {
                         cell.textContent = String(row[name]);
                     }
                 });
+
+                const version = tr.querySelector('[data-inst-cell="version"]');
+                if (version && typeof row.versionTitle === "string") {
+                    version.setAttribute("title", row.versionTitle);
+                }
             }
 
             const reasonsRow = reasonsByKey.get(row.key);
@@ -127,6 +132,13 @@
     }
 
     async function refresh() {
+        const rf = window.viegardRefresh || { begin() { }, done() { } };
+        const captions = [
+            document.querySelector('[data-refresh-host="queues"]'),
+            document.querySelector('[data-refresh-host="instances"]'),
+        ].filter(Boolean);
+        rf.begin();
+        let ok = false;
         try {
             const response = await fetch("/status/queues", { headers: { "Accept": "application/json" } });
             if (response.status === 401 || response.redirected) {
@@ -155,8 +167,11 @@
             updateQueueRows(data.rows);
             updateInstanceRows(data.instances);
             updateRetention(data.retention);
+            ok = true;
         } catch {
             // Network hiccup; leave the last known state visible.
+        } finally {
+            rf.done(ok, ...captions);
         }
     }
 

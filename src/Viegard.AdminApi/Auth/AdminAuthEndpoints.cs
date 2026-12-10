@@ -33,6 +33,9 @@ public static class AdminAuthEndpoints
         app.MapPost("/auth/step-up", StepUpAsync)
             .RequireAuthorization()
             .RequireRateLimiting("auth");
+        app.MapGet("/auth/step-up/continue", StepUpContinueAsync)
+            .RequireAuthorization()
+            .RequireRateLimiting("auth");
         app.MapPost("/auth/sessions/revoke", RevokeSessionsAsync)
             .RequireAuthorization()
             .RequireRateLimiting("auth");
@@ -136,7 +139,9 @@ public static class AdminAuthEndpoints
         PendingTwoFactorCookie pendingCookie,
         AdminPasswordService passwords,
         RecoveryCodesCookie recoveryCodesCookie,
+        TotpSetupCookie setupCookie,
         TotpService totp,
+        ISecondFactorSecretProtector secretProtector,
         RecoveryCodeService recoveryCodes,
         IOptions<AdminAuthOptions> options,
         AdminAuthAuditor auditor)
@@ -179,15 +184,15 @@ public static class AdminAuthEndpoints
         }
 
         var code = form["code"].ToString();
-        var setupSecret = form["setupSecret"].ToString();
         var recoveryCode = form["recoveryCode"].ToString();
         var valid = false;
         var usedRecoveryCode = false;
 
         if (!user.TotpEnrolled)
         {
+            // The pending secret lives only in the server-side setup cookie; a posted secret is ignored.
             long acceptedStep = 0;
-            valid = !string.IsNullOrWhiteSpace(setupSecret)
+            valid = setupCookie.TryRead(context, user.Id, out var setupSecret)
                 && TotpService.VerifyCode(setupSecret, code, null, DateTimeOffset.UtcNow, TotpService.RuntimeDigits, out acceptedStep);
             if (valid)
             {
@@ -195,7 +200,7 @@ public static class AdminAuthEndpoints
                 await users.UpsertTotpSecretAsync(new AdminTotpSecret
                 {
                     UserId = user.Id,
-                    SecretBase32 = setupSecret,
+                    SecretBase32 = secretProtector.Protect(user.Id, setupSecret),
                     LastAcceptedStep = acceptedStep,
                     EnrolledAt = enrolledAt,
                 }, context.RequestAborted).ConfigureAwait(false);
@@ -208,6 +213,7 @@ public static class AdminAuthEndpoints
                     recoveryCodes.ToRows(user.Id, generatedCodes, enrolledAt),
                     context.RequestAborted).ConfigureAwait(false);
                 recoveryCodesCookie.Write(context, generatedCodes);
+                setupCookie.Clear(context);
                 await auditor.RecordAsync(AdminAuthEventKind.TotpEnrolled, user.Username, context, cancellationToken: context.RequestAborted)
                     .ConfigureAwait(false);
             }
@@ -224,24 +230,19 @@ public static class AdminAuthEndpoints
         }
         else
         {
-            var secret = await users.GetTotpSecretAsync(user.Id, context.RequestAborted).ConfigureAwait(false);
-            valid = secret is not null
-                && totp.VerifyCode(secret.SecretBase32, code, secret.LastAcceptedStep, out var acceptedStep)
-                && await users.TrySetTotpLastAcceptedStepAsync(user.Id, acceptedStep, context.RequestAborted).ConfigureAwait(false);
+            valid = await VerifyStoredTotpAsync(users, secretProtector, totp, user.Id, code, context.RequestAborted).ConfigureAwait(false);
         }
 
         if (!valid)
         {
-            // Second-factor failures count toward the same lockout as
-            // password failures; an attacker holding the password must not
-            // get an unmetered TOTP guessing budget.
-            var failedCount = user.FailedLoginCount + 1;
-            var lockedUntil = failedCount >= 10
-                ? DateTimeOffset.UtcNow.AddMinutes(Math.Min(60, Math.Pow(2, failedCount - 10)))
-                : (DateTimeOffset?)null;
+            // Second-factor failures use their own counter, which a correct
+            // password does not reset; an attacker holding the password must
+            // not get an unmetered TOTP guessing budget.
+            var secondFactorFailures = user.SecondFactorFailedCount + 1;
+            var lockedUntil = SecondFactorLockoutUntil(secondFactorFailures, DateTimeOffset.UtcNow);
             await users.UpdateAsync(user with
             {
-                FailedLoginCount = failedCount,
+                SecondFactorFailedCount = secondFactorFailures,
                 LockedUntil = lockedUntil,
             }, context.RequestAborted).ConfigureAwait(false);
 
@@ -317,7 +318,7 @@ public static class AdminAuthEndpoints
         }
 
         await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme).ConfigureAwait(false);
-        return Results.Redirect("/login?status=Signed%20out.");
+        return Results.Redirect("/login").WithFlash(status: "Signed out.");
     }
 
     private static async Task<IResult> ChangePasswordAsync(
@@ -399,6 +400,11 @@ public static class AdminAuthEndpoints
             return Redirect("/account", error: error);
         }
 
+        // The account form does not edit the remembered /decisions view, so carry
+        // the existing value forward instead of resetting it to empty.
+        var existing = await users.GetPreferencesAsync(user.Id, context.RequestAborted).ConfigureAwait(false);
+        preferences = preferences with { DecisionsView = existing.DecisionsView };
+
         // Preferences only affect display formatting, not authentication or
         // authorization, so they intentionally do not require step-up.
         await users.SavePreferencesAsync(preferences, context.RequestAborted).ConfigureAwait(false);
@@ -413,6 +419,8 @@ public static class AdminAuthEndpoints
         IAdminUserStore users,
         RecoveryCodeService recoveryCodes,
         RecoveryCodesCookie recoveryCodesCookie,
+        TotpSetupCookie setupCookie,
+        ISecondFactorSecretProtector secretProtector,
         AdminAuthAuditor auditor)
     {
         var form = await ReadFormAsync(context, antiforgery).ConfigureAwait(false);
@@ -433,9 +441,9 @@ public static class AdminAuthEndpoints
             return Redirect("/account", error: "Step-up verification is required before changing TOTP enrollment.");
         }
 
-        var secret = form["setupSecret"].ToString();
         var code = form["code"].ToString();
-        if (!TotpService.VerifyCode(secret, code, null, DateTimeOffset.UtcNow, TotpService.RuntimeDigits, out var acceptedStep))
+        if (!setupCookie.TryRead(context, user.Id, out var secret)
+            || !TotpService.VerifyCode(secret, code, null, DateTimeOffset.UtcNow, TotpService.RuntimeDigits, out var acceptedStep))
         {
             await auditor.RecordAsync(
                 AdminAuthEventKind.TotpFailed,
@@ -450,7 +458,7 @@ public static class AdminAuthEndpoints
         await users.UpsertTotpSecretAsync(new AdminTotpSecret
         {
             UserId = user.Id,
-            SecretBase32 = secret,
+            SecretBase32 = secretProtector.Protect(user.Id, secret),
             LastAcceptedStep = acceptedStep,
             EnrolledAt = now,
         }, context.RequestAborted).ConfigureAwait(false);
@@ -460,6 +468,7 @@ public static class AdminAuthEndpoints
         await users.ReplaceRecoveryCodesAsync(user.Id, recoveryCodes.ToRows(user.Id, generatedCodes, now), context.RequestAborted)
             .ConfigureAwait(false);
         recoveryCodesCookie.Write(context, generatedCodes);
+        setupCookie.Clear(context);
         await auditor.RecordAsync(AdminAuthEventKind.TotpEnrolled, user.Username, context, cancellationToken: context.RequestAborted)
             .ConfigureAwait(false);
         return Redirect("/account", status: "TOTP enrollment updated.");
@@ -624,7 +633,7 @@ public static class AdminAuthEndpoints
 
         await auditor.RecordAsync(AdminAuthEventKind.WebAuthnEnrolled, user.Username, context, cancellationToken: context.RequestAborted)
             .ConfigureAwait(false);
-        return JsonRedirect(BuildRedirectPath("/account", status: "Security key enrolled."));
+        return JsonRedirect("/account").WithFlash(status: "Security key enrolled.");
     }
 
     private static async Task<IResult> BeginWebAuthnAssertionAsync(
@@ -678,7 +687,7 @@ public static class AdminAuthEndpoints
         var assertionUser = await TryResolveWebAuthnUserAsync(context, users, pendingCookie).ConfigureAwait(false);
         if (assertionUser is null)
         {
-            return JsonRedirect(BuildRedirectPath("/login", error: UniformFailure), StatusCodes.Status401Unauthorized);
+            return JsonRedirect("/login", StatusCodes.Status401Unauthorized).WithFlash(error: UniformFailure);
         }
 
         if (assertionUser.LockedUntil is not null && assertionUser.LockedUntil > DateTimeOffset.UtcNow)
@@ -690,13 +699,13 @@ public static class AdminAuthEndpoints
                 context,
                 enqueueForCorrelation: true,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
-            return JsonRedirect(BuildRedirectPath("/login", error: UniformFailure), StatusCodes.Status400BadRequest);
+            return JsonRedirect("/login", StatusCodes.Status400BadRequest).WithFlash(error: UniformFailure);
         }
 
         if (!stateCookie.TryReadAssertion(context, out var serverState))
         {
             await RecordWebAuthnFailureAsync(context, users, auditor, assertionUser).ConfigureAwait(false);
-            return JsonRedirect(WebAuthnFailureRedirect(pendingFlow), StatusCodes.Status400BadRequest);
+            return WebAuthnFailureRedirect(pendingFlow);
         }
 
         stateCookie.ClearAssertion(context);
@@ -709,14 +718,14 @@ public static class AdminAuthEndpoints
         catch (JsonException)
         {
             await RecordWebAuthnFailureAsync(context, users, auditor, assertionUser).ConfigureAwait(false);
-            return JsonRedirect(WebAuthnFailureRedirect(pendingFlow), StatusCodes.Status400BadRequest);
+            return WebAuthnFailureRedirect(pendingFlow);
         }
 
         using var document = parsedDocument;
         if (!TryReadRawCredentialId(document.RootElement, out var rawCredentialId))
         {
             await RecordWebAuthnFailureAsync(context, users, auditor, assertionUser).ConfigureAwait(false);
-            return JsonRedirect(WebAuthnFailureRedirect(pendingFlow), StatusCodes.Status400BadRequest);
+            return WebAuthnFailureRedirect(pendingFlow);
         }
 
         var credential = await users.GetWebAuthnCredentialByCredentialIdAsync(rawCredentialId, context.RequestAborted)
@@ -724,7 +733,7 @@ public static class AdminAuthEndpoints
         if (credential is null || credential.UserId != assertionUser.Id)
         {
             await RecordWebAuthnFailureAsync(context, users, auditor, assertionUser).ConfigureAwait(false);
-            return JsonRedirect(WebAuthnFailureRedirect(pendingFlow), StatusCodes.Status400BadRequest);
+            return WebAuthnFailureRedirect(pendingFlow);
         }
 
         var result = await webAuthn.CompleteAssertionAsync(
@@ -749,7 +758,7 @@ public static class AdminAuthEndpoints
                     cancellationToken: context.RequestAborted).ConfigureAwait(false);
             }
 
-            return JsonRedirect(WebAuthnFailureRedirect(pendingFlow), StatusCodes.Status400BadRequest);
+            return WebAuthnFailureRedirect(pendingFlow);
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -773,7 +782,7 @@ public static class AdminAuthEndpoints
 
         if (!TryGetCurrentSessionId(context.User, out var sessionId))
         {
-            return JsonRedirect(BuildRedirectPath("/login", error: UniformFailure), StatusCodes.Status401Unauthorized);
+            return JsonRedirect("/login", StatusCodes.Status401Unauthorized).WithFlash(error: UniformFailure);
         }
 
         var stepUpReturn = SafeReturnPath(
@@ -784,7 +793,12 @@ public static class AdminAuthEndpoints
         await sessions.StampStepUpAsync(sessionId, now, context.RequestAborted).ConfigureAwait(false);
         await auditor.RecordAsync(AdminAuthEventKind.StepUpSucceeded, assertionUser.Username, context, cancellationToken: context.RequestAborted)
             .ConfigureAwait(false);
-        return JsonRedirect(BuildRedirectPath(stepUpReturn, status: "Step-up verification complete."));
+        if (StepUpResume.HasPending(context))
+        {
+            return JsonRedirect(StepUpResume.ContinuePath);
+        }
+
+        return JsonRedirect(stepUpReturn).WithFlash(status: "Step-up verification complete.");
     }
 
     private static async Task<IResult> DeleteWebAuthnCredentialAsync(
@@ -828,12 +842,57 @@ public static class AdminAuthEndpoints
         return Redirect("/account", status: "Security key removed.");
     }
 
+    /// <summary>
+    /// Verifies a TOTP code against the stored secret.  A secret that cannot be authenticated counts
+    /// as a failed verification.  A legacy plaintext secret is re-saved in protected form after a successful check.
+    /// </summary>
+    private static async Task<bool> VerifyStoredTotpAsync(
+        IAdminUserStore users,
+        ISecondFactorSecretProtector secretProtector,
+        TotpService totp,
+        Guid userId,
+        string code,
+        CancellationToken cancellationToken)
+    {
+        var secret = await users.GetTotpSecretAsync(userId, cancellationToken).ConfigureAwait(false);
+        if (secret is null)
+        {
+            return false;
+        }
+
+        string base32;
+        try
+        {
+            base32 = secretProtector.Unprotect(userId, secret.SecretBase32);
+        }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or FormatException)
+        {
+            return false;
+        }
+
+        if (!totp.VerifyCode(base32, code, secret.LastAcceptedStep, out var acceptedStep)
+            || !await users.TrySetTotpLastAcceptedStepAsync(userId, acceptedStep, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        if (!secretProtector.IsProtected(secret.SecretBase32))
+        {
+            await users.UpsertTotpSecretAsync(
+                secret with { SecretBase32 = secretProtector.Protect(userId, base32), LastAcceptedStep = acceptedStep },
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
     private static async Task<IResult> StepUpAsync(
         HttpContext context,
         IAntiforgery antiforgery,
         IAdminUserStore users,
         IAdminSessionStore sessions,
         TotpService totp,
+        ISecondFactorSecretProtector secretProtector,
         AdminAuthAuditor auditor)
     {
         var form = await ReadFormAsync(context, antiforgery).ConfigureAwait(false);
@@ -843,12 +902,9 @@ public static class AdminAuthEndpoints
             return Results.Redirect("/login");
         }
 
-        var secret = await users.GetTotpSecretAsync(user.Id, context.RequestAborted).ConfigureAwait(false);
         var code = form["code"].ToString();
         var returnTo = SafeReturnPath(form["returnTo"].ToString());
-        var valid = secret is not null
-            && totp.VerifyCode(secret.SecretBase32, code, secret.LastAcceptedStep, out var acceptedStep)
-            && await users.TrySetTotpLastAcceptedStepAsync(user.Id, acceptedStep, context.RequestAborted).ConfigureAwait(false);
+        var valid = await VerifyStoredTotpAsync(users, secretProtector, totp, user.Id, code, context.RequestAborted).ConfigureAwait(false);
         if (!valid)
         {
             await auditor.RecordAsync(
@@ -863,23 +919,58 @@ public static class AdminAuthEndpoints
         await sessions.StampStepUpAsync(sessionId, DateTimeOffset.UtcNow, context.RequestAborted).ConfigureAwait(false);
         await auditor.RecordAsync(AdminAuthEventKind.StepUpSucceeded, user.Username, context, cancellationToken: context.RequestAborted)
             .ConfigureAwait(false);
+        if (StepUpResume.HasPending(context))
+        {
+            return Results.Redirect(StepUpResume.ContinuePath);
+        }
+
         return Redirect(returnTo, status: "Step-up verification complete.");
+    }
+
+    /// <summary>
+    /// Replays a step-up-gated POST that was captured when verification was
+    /// missing.  Reached only from a successful step-up when a pending action
+    /// exists for the session (D-0053).  The captured request is consumed and
+    /// re-dispatched to its original endpoint, which re-runs its own gate and
+    /// antiforgery checks.  When nothing resumable remains the operator lands on
+    /// the account page.
+    /// </summary>
+    private static async Task StepUpContinueAsync(HttpContext context)
+    {
+        if (!StepUpResume.TryGetSessionId(context, out var sessionId))
+        {
+            context.Response.Redirect("/login");
+            return;
+        }
+
+        var store = context.RequestServices.GetRequiredService<IPendingStepUpActionStore>();
+        if (!store.TryConsume(sessionId, DateTimeOffset.UtcNow, out var action))
+        {
+            context.Response.Redirect("/account");
+            return;
+        }
+
+        if (!await StepUpResume.TryDispatchAsync(context, action).ConfigureAwait(false))
+        {
+            context.Response.Redirect("/account");
+        }
     }
 
     /// <summary>
     /// Constrains a caller-supplied return path to a local relative path so
     /// the redirect can never leave the site (open-redirect guard).
     /// </summary>
-    public static string SafeReturnPath(string? candidate)
+    public static string SafeReturnPath(string? candidate) => SafeReturnPath(candidate, "/account");
+
+    public static string SafeReturnPath(string? candidate, string fallback)
     {
         if (string.IsNullOrWhiteSpace(candidate)
             || candidate[0] != '/'
             || candidate.StartsWith("//", StringComparison.Ordinal)
             || candidate.StartsWith("/\\", StringComparison.Ordinal)
-            || candidate.Contains('\r', StringComparison.Ordinal)
-            || candidate.Contains('\n', StringComparison.Ordinal))
+            || candidate.Any(char.IsControl))
         {
-            return "/account";
+            return fallback;
         }
 
         return candidate;
@@ -926,7 +1017,9 @@ public static class AdminAuthEndpoints
         var user = await users.GetByIdAsync(userId, context.RequestAborted).ConfigureAwait(false);
         await auditor.RecordAsync(AdminAuthEventKind.SessionRevoked, user?.Username, context, cancellationToken: context.RequestAborted)
             .ConfigureAwait(false);
-        return all ? Results.Redirect("/login?status=Signed%20out%20everywhere.") : Redirect("/account", status: "Session revoked.");
+        return all
+            ? Results.Redirect("/login").WithFlash(status: "Signed out everywhere.")
+            : Redirect("/account", status: "Session revoked.");
     }
 
     private static async Task<IResult> CompleteSuccessfulPendingSecondFactorAsync(
@@ -940,9 +1033,9 @@ public static class AdminAuthEndpoints
         bool usedRecoveryCode,
         string redirectPath)
     {
-        if (user.FailedLoginCount > 0 || user.LockedUntil is not null)
+        if (user.FailedLoginCount > 0 || user.SecondFactorFailedCount > 0 || user.LockedUntil is not null)
         {
-            user = user with { FailedLoginCount = 0, LockedUntil = null };
+            user = user with { FailedLoginCount = 0, SecondFactorFailedCount = 0, LockedUntil = null };
             await users.UpdateAsync(user, context.RequestAborted).ConfigureAwait(false);
         }
 
@@ -958,19 +1051,23 @@ public static class AdminAuthEndpoints
         return Results.Redirect(redirectPath);
     }
 
+    /// <summary>
+    /// Backoff for second-factor failures: none for the first four, then 1, 2, 4, ... minutes capped at 60.
+    /// </summary>
+    public static DateTimeOffset? SecondFactorLockoutUntil(int failureCount, DateTimeOffset now) =>
+        failureCount >= 5 ? now.AddMinutes(Math.Min(60, Math.Pow(2, failureCount - 5))) : null;
+
     private static async Task RecordWebAuthnFailureAsync(
         HttpContext context,
         IAdminUserStore users,
         AdminAuthAuditor auditor,
         AdminUser user)
     {
-        var failedCount = user.FailedLoginCount + 1;
-        var lockedUntil = failedCount >= 10
-            ? DateTimeOffset.UtcNow.AddMinutes(Math.Min(60, Math.Pow(2, failedCount - 10)))
-            : (DateTimeOffset?)null;
+        var secondFactorFailures = user.SecondFactorFailedCount + 1;
+        var lockedUntil = SecondFactorLockoutUntil(secondFactorFailures, DateTimeOffset.UtcNow);
         await users.UpdateAsync(user with
         {
-            FailedLoginCount = failedCount,
+            SecondFactorFailedCount = secondFactorFailures,
             LockedUntil = lockedUntil,
         }, context.RequestAborted).ConfigureAwait(false);
 
@@ -1028,10 +1125,9 @@ public static class AdminAuthEndpoints
     private static IResult JsonError(string error, int statusCode) =>
         Results.Json(new { error }, JsonOptions, statusCode: statusCode);
 
-    private static string WebAuthnFailureRedirect(bool pendingFlow) =>
-        pendingFlow
-            ? BuildRedirectPath("/login/2fa", error: UniformFailure)
-            : BuildRedirectPath("/account", error: UniformFailure);
+    private static IResult WebAuthnFailureRedirect(bool pendingFlow) =>
+        JsonRedirect(pendingFlow ? "/login/2fa" : "/account", StatusCodes.Status400BadRequest)
+            .WithFlash(error: UniformFailure);
 
     private static async Task SignInAsync(
         HttpContext context,
@@ -1103,45 +1199,11 @@ public static class AdminAuthEndpoints
     private static bool TryGetCurrentSessionId(ClaimsPrincipal principal, out Guid sessionId) =>
         Guid.TryParse(principal.FindFirstValue(AdminCookieNames.SessionIdClaim), out sessionId);
 
-    private static async ValueTask<bool> HasRecentStepUpAsync(HttpContext context, IAdminSessionStore sessions)
-    {
-        if (!TryGetCurrentSessionId(context.User, out var sessionId))
-        {
-            return false;
-        }
-
-        var session = await sessions.GetAsync(sessionId, context.RequestAborted).ConfigureAwait(false);
-        if (session?.StepUpAt is null)
-        {
-            return false;
-        }
-
-        var options = context.RequestServices.GetRequiredService<IOptions<AdminAuthOptions>>().Value;
-        return session.StepUpAt.Value.Add(options.StepUpValidity) >= DateTimeOffset.UtcNow;
-    }
+    private static ValueTask<bool> HasRecentStepUpAsync(HttpContext context, IAdminSessionStore sessions) =>
+        AdminStepUpGate.HasRecentStepUpAsync(context, sessions);
 
     private static IResult Redirect(string path, string? status = null, string? error = null) =>
-        Results.Redirect(BuildRedirectPath(path, status, error));
-
-    public static string BuildRedirectPath(string path, string? status = null, string? error = null)
-    {
-        var query = status is not null
-            ? $"status={Uri.EscapeDataString(status)}"
-            : error is not null
-                ? $"error={Uri.EscapeDataString(error)}"
-                : string.Empty;
-        if (string.IsNullOrEmpty(query))
-        {
-            return path;
-        }
-
-        // The query must precede any fragment or the browser treats it as
-        // part of the fragment (e.g. /account#totp -> /account?query#totp).
-        var hash = path.IndexOf('#', StringComparison.Ordinal);
-        return hash < 0
-            ? $"{path}?{query}"
-            : $"{path[..hash]}?{query}{path[hash..]}";
-    }
+        Results.Redirect(path).WithFlash(status: status, error: error);
 
     private sealed record WebAuthnRegistrationCompleteRequest(string? Name, JsonElement? Response);
 }

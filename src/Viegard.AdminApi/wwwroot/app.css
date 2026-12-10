@@ -20,6 +20,18 @@ h1:focus {
     outline: none;
 }
 
+html {
+    /* Fragment jumps must land below the sticky header. */
+    scroll-padding-top: 5rem;
+}
+
+@media (max-width: 900px) {
+    html {
+        /* Collapsed header plus the sticky section-index chip row. */
+        scroll-padding-top: 6.5rem;
+    }
+}
+
 .valid.modified:not([type=checkbox]) {
     outline: 1px solid var(--ok);
 }
@@ -64,6 +76,12 @@ a:hover {
     padding: 0.65rem 1.5rem;
     background: #0f1218;
     border-bottom: 2px solid var(--accent);
+    /* Keep the navigation and the refresh/status indicators in view.  The
+       sticky companions: html scroll-padding-top keeps fragment jumps from
+       landing under the bar, and .page-index offsets its own sticky top. */
+    position: sticky;
+    top: 0;
+    z-index: 100;
 }
 
 .admin-header a {
@@ -104,6 +122,213 @@ a:hover {
 .admin-nav a:hover {
     color: var(--ink);
     background: var(--bg-raised);
+}
+
+/* Current page (or its detail pages): server-rendered aria-current. */
+.admin-nav a[aria-current="page"] {
+    color: var(--accent-strong);
+    background: var(--bg-raised);
+    font-weight: 600;
+}
+
+/* The in-menu sign-out only exists for the collapsed mobile menu. */
+.nav-signout {
+    display: none;
+}
+
+/* Mobile navigation disclosure.  The checkbox stays focusable off-screen so
+   keyboard toggling works; the label is the visible button. */
+.nav-toggle {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+
+.nav-toggle-button {
+    display: none;
+}
+
+@media (max-width: 900px) {
+    .admin-header {
+        gap: 0.6rem;
+        padding: 0.55rem 1rem;
+    }
+
+    .brand {
+        font-size: 0.95rem;
+        letter-spacing: 0.08em;
+        gap: 0.45rem;
+    }
+
+    .brand-mark {
+        width: 1.6rem;
+        height: 1.6rem;
+    }
+
+    /* Icon-only toggle; the aria-label carries the name. */
+    .nav-toggle-text {
+        display: none;
+    }
+
+    .nav-toggle-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.35rem 0.65rem;
+        border: 1px solid var(--panel-border);
+        border-radius: 0.4rem;
+        color: var(--muted);
+        cursor: pointer;
+        user-select: none;
+    }
+
+    .nav-toggle:checked ~ .nav-toggle-button,
+    .nav-toggle-button:hover {
+        color: var(--ink);
+        background: var(--bg-raised);
+    }
+
+    .nav-toggle:focus-visible ~ .nav-toggle-button {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+    }
+
+    .admin-nav {
+        display: none;
+    }
+
+    .nav-toggle:checked ~ .admin-nav {
+        display: flex;
+        flex-direction: column;
+        flex-basis: 100%;
+        order: 10;
+        gap: 0.15rem;
+        padding-bottom: 0.4rem;
+    }
+
+    /* Larger touch targets in the opened menu. */
+    .nav-toggle:checked ~ .admin-nav a {
+        padding: 0.55rem 0.65rem;
+    }
+
+    .nav-toggle:checked ~ .admin-nav .nav-signout {
+        display: block;
+        margin-top: 0.35rem;
+        border-top: 1px solid var(--panel-border);
+        padding-top: 0.55rem;
+    }
+
+    .header-side {
+        /* Zero flex basis keeps the indicators on the first header row no
+           matter how narrow the screen; the age text ellipsizes instead of
+           wrapping the whole block to a second row. */
+        flex: 1 1 0;
+        min-width: 0;
+        justify-content: flex-end;
+        margin-left: auto;
+        gap: 0.5rem;
+    }
+
+    /* Tables become their own horizontal scroll containers so a wide table
+       pans under the thumb instead of blowing out the panel and dragging
+       the whole page wide. */
+    .data-table {
+        display: block;
+        overflow-x: auto;
+        max-width: 100%;
+        scrollbar-width: thin;
+    }
+
+    .admin-panel {
+        margin: 1rem auto;
+        padding: 1rem;
+    }
+
+    .account-panel {
+        margin: 1rem auto;
+        padding: 1rem;
+    }
+
+    /* The pagination bar carries many controls; let it wrap tightly rather
+       than push the page wide. */
+    .pagination {
+        gap: 0.5rem;
+    }
+
+    .pagination-pages {
+        gap: 0.4rem;
+        flex-wrap: wrap;
+    }
+
+    .refresh-indicator {
+        font-size: 0.78rem;
+        min-width: 0;
+    }
+
+    .refresh-indicator [data-refresh-age] {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    /* Keep the header to a single row: the health dot stays (it links to
+       /queues), its text label and the standalone sign-out move into the
+       menu's territory. */
+    .status-dot-text,
+    .header-signout {
+        display: none;
+    }
+}
+
+/* Refresh-activity indicator (header) and per-table age captions */
+
+.refresh-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--muted);
+    font-size: 0.85rem;
+    white-space: nowrap;
+}
+
+.refresh-indicator.stale {
+    color: var(--accent-strong);
+}
+
+.refresh-arrow {
+    display: inline-block;
+    width: 0.85rem;
+    height: 0.85rem;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
+    border-radius: 50%;
+    /* Visible only while a refresh is in flight; hidden (not removed) so
+       the age text does not shift when the arrow appears. */
+    visibility: hidden;
+}
+
+.refresh-arrow.spinning {
+    visibility: visible;
+    animation: refresh-spin 0.8s linear infinite;
+}
+
+@keyframes refresh-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .refresh-arrow.spinning {
+        animation: none;
+    }
+}
+
+.refresh-caption {
+    margin: 0.35rem 0 0;
+    color: var(--muted);
+    font-size: 0.82rem;
 }
 
 /* Breadcrumbs */
@@ -155,7 +380,7 @@ a:hover {
 
 .page-index {
     position: sticky;
-    top: 1.25rem;
+    top: 5rem;
     align-self: start;
     display: flex;
     flex-direction: column;
@@ -172,6 +397,83 @@ a:hover {
 
 .page-index a:hover {
     color: var(--accent-strong);
+}
+
+.page-index ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.page-index li {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.page-index a {
+    display: block;
+}
+
+.page-index .page-index-sub {
+    margin-left: 0.6rem;
+    padding-left: 0.7rem;
+    border-left: 1px solid var(--panel-border);
+}
+
+/* On narrow screens the index column would stack above the content and
+   consume half the viewport (same failure mode as the wrapped nav bar).
+   Collapse it to a single horizontally scrollable chip row pinned just
+   below the sticky header, so section jumping stays one flick away. */
+@media (max-width: 900px) {
+    .page-layout {
+        display: block;
+    }
+
+    .page-index {
+        position: sticky;
+        /* Just below the single-row collapsed header. */
+        top: 3.4rem;
+        z-index: 90;
+        flex-direction: row;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 0.35rem;
+        padding: 0.45rem 0;
+        margin-bottom: 0.75rem;
+        border-right: none;
+        border-bottom: 1px solid var(--panel-border);
+        background: var(--bg);
+        white-space: nowrap;
+        scrollbar-width: thin;
+    }
+
+    /* Flatten the nested list so every link becomes a direct flex item of
+       the chip strip, regardless of nesting depth. */
+    .page-index ul,
+    .page-index li {
+        display: contents;
+    }
+
+    .page-index a {
+        flex: 0 0 auto;
+        /* Taller chips approach the recommended touch-target size. */
+        padding: 0.45rem 0.7rem;
+        border: 1px solid var(--panel-border);
+        border-radius: 1rem;
+    }
+
+    /* Distinguish router-scoped sub-features from top-level sections. */
+    .page-index-sub a {
+        border-style: dashed;
+    }
+
+    .page-index a[aria-current="location"] {
+        border-color: var(--accent);
+    }
 }
 
 .page-content section {
@@ -198,38 +500,25 @@ a:hover {
     display: none;
 }
 
-/* Highlight the index entry for the visible section */
+/* Highlight the index entry for the visible section.  The active link is
+   stamped with aria-current="location" by page-index.js (fragments never
+   reach the server, so static SSR cannot render this state).  A chevron
+   renders in space reserved by the link padding so entries do not shift. */
 
-.page-layout:not(:has(section.indexed:target)) .page-index a.index-default-link,
-.page-layout:has(#overview:target) .page-index a[href="/account#overview"],
-.page-layout:has(#password:target) .page-index a[href="/account#password"],
-.page-layout:has(#step-up:target) .page-index a[href="/account#step-up"],
-.page-layout:has(#totp:target) .page-index a[href="/account#totp"],
-.page-layout:has(#security-keys:target) .page-index a[href="/account#security-keys"],
-.page-layout:has(#recovery-codes:target) .page-index a[href="/account#recovery-codes"],
-.page-layout:has(#preferences:target) .page-index a[href="/account#preferences"],
-.page-layout:has(#sessions:target) .page-index a[href="/account#sessions"],
-.page-layout:has(#list:target) .page-index a[href="/signatures#list"],
-.page-layout:has(#add:target) .page-index a[href="/signatures#add"],
-.page-layout:has(#retention:target) .page-index a[href="/configuration#retention"] {
+.page-index a {
+    position: relative;
+    padding-left: 1rem;
+}
+
+.page-index a[aria-current="location"] {
     color: var(--accent-strong);
     font-weight: 700;
 }
 
-@media (max-width: 56rem) {
-    .page-layout {
-        grid-template-columns: 1fr;
-    }
-
-    .page-index {
-        position: static;
-        flex-direction: row;
-        flex-wrap: wrap;
-        gap: 0.75rem;
-        border-right: none;
-        border-bottom: 1px solid var(--panel-border);
-        padding: 0 0 0.75rem;
-    }
+.page-index a[aria-current="location"]::before {
+    content: ">";
+    position: absolute;
+    left: 0.15rem;
 }
 
 /* Right side of the header: live status dot and sign-out */
@@ -292,6 +581,7 @@ a:hover {
 
 .auth-panel,
 .account-panel {
+    box-sizing: border-box;
     width: min(52rem, calc(100% - 2rem));
     margin: 3rem auto;
     padding: 1.75rem 2rem;
@@ -302,11 +592,17 @@ a:hover {
 }
 
 .auth-panel {
+    box-sizing: border-box;
     width: min(30rem, calc(100% - 2rem));
     margin-top: 9vh;
 }
 
 .admin-panel {
+    /* border-box: the width calc already accounts for the page gutter, so
+       padding must come out of it, not add to it (content-box made every
+       panel 4rem wider than the viewport allowance; found by ui-check on a
+       390px viewport where the panel measured 424px). */
+    box-sizing: border-box;
     width: min(72rem, calc(100% - 2rem));
     margin: 2rem auto;
     padding: 1.5rem 2rem;
@@ -382,6 +678,27 @@ a:focus-visible {
     outline-offset: 1px;
 }
 
+/* Checkbox rows: the global block, full-width input styling would break a
+   checkbox onto its own line above its text.  Lay the box beside the label
+   text with the hint wrapping underneath it. */
+.checkbox-label {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 0.55rem;
+    align-items: baseline;
+}
+
+.checkbox-label input[type="checkbox"] {
+    display: inline-block;
+    width: auto;
+    margin: 0;
+}
+
+.checkbox-label .small {
+    grid-column: 2;
+    font-weight: 400;
+}
+
 button {
     margin-top: 0.5rem;
     padding: 0.5rem 1rem;
@@ -443,6 +760,18 @@ button:hover {
     margin-top: 0;
 }
 
+.filter-bar .filter-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-bottom: 0.55rem;
+}
+
+.filter-bar .filter-checkbox input[type="checkbox"] {
+    width: auto;
+    margin-top: 0;
+}
+
 .filter-clear {
     color: var(--muted);
     font-size: 0.9rem;
@@ -458,6 +787,41 @@ button:hover {
     color: var(--muted);
     font-size: 0.85rem;
     margin-bottom: 0.45rem;
+}
+
+.form-hint {
+    max-width: 48rem;
+    color: var(--muted);
+    font-size: 0.9rem;
+    line-height: 1.45;
+}
+
+.button-row {
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.secondary-button {
+    background: var(--bg-raised);
+    color: var(--ink);
+    border: 1px solid var(--panel-border);
+}
+
+.secondary-button:hover {
+    border-color: var(--accent);
+    color: var(--accent-strong);
+    background: var(--bg-raised);
+}
+
+.preview-results {
+    max-width: 52rem;
+    margin-top: 1rem;
+    padding: 0.75rem;
+    border: 1px solid var(--panel-border);
+    border-radius: 0.4rem;
+    background: rgba(93, 201, 138, 0.08);
 }
 
 section {
@@ -494,6 +858,129 @@ section {
         border-width: 0;
         overflow: hidden;
         visibility: hidden;
+    }
+}
+
+/* Flash toast: a fixed, out-of-flow confirmation so success and error notices
+   never shift the list content beneath them, on appearance or on dismissal.
+   The inner .message keeps its colour and border; positioning and the dismiss
+   timer live on the wrapper. */
+.flash-toast {
+    position: fixed;
+    /* Clear the sticky header (position: sticky; top: 0; z-index: 100) so the
+       toast is never clipped behind the navigation.  Matches html
+       scroll-padding-top, which reserves the same band for fragment jumps. */
+    top: 5.25rem;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 50;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    width: max-content;
+    max-width: min(40rem, calc(100vw - 2rem));
+    padding: 0.25rem 0.5rem;
+    background: var(--panel);
+    border-radius: 0.5rem;
+    box-shadow: 0 0.4rem 1.2rem rgba(0, 0, 0, 0.4);
+}
+
+/* On narrow screens the header collapses to a single row and pages with a
+   section index pin a sticky chip row just below it; drop the toast to match
+   the wider mobile scroll-padding-top so it clears both. */
+@media (max-width: 900px) {
+    .flash-toast {
+        top: 6.75rem;
+    }
+}
+
+.flash-toast .message {
+    margin: 0;
+    flex: 1 1 auto;
+    /* The wrapper owns positioning and dismissal; cancel the shared in-flow
+       collapse so nothing about the toast animates height. */
+    animation: none;
+}
+
+/* Success toasts fade out after a few seconds.  Only opacity changes, and the
+   wrapper is out of flow, so the list never moves. */
+.flash-toast:not(.flash-toast-error) {
+    animation: flash-toast-out 0.5s ease-in 6s forwards;
+}
+
+@keyframes flash-toast-out {
+    to {
+        opacity: 0;
+        visibility: hidden;
+    }
+}
+
+/* Reduced motion: hide at the same moment without a fade. */
+@media (prefers-reduced-motion: reduce) {
+    .flash-toast:not(.flash-toast-error) {
+        animation: flash-toast-hide 0s linear 6s forwards;
+    }
+}
+
+@keyframes flash-toast-hide {
+    to {
+        opacity: 0;
+        visibility: hidden;
+    }
+}
+
+/* Hold the toast while the operator is reading or interacting with it. */
+.flash-toast:hover,
+.flash-toast:focus-within {
+    animation-play-state: paused;
+}
+
+.flash-close {
+    flex: 0 0 auto;
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    font-size: 1.2rem;
+    line-height: 1;
+    padding: 0.25rem 0.4rem;
+    cursor: pointer;
+    opacity: 0.7;
+}
+
+.flash-close:hover,
+.flash-close:focus-visible {
+    opacity: 1;
+}
+
+/* Sequential review: keep the operator's place after a review redirect.  Each
+   decision row carries a fragment id; scroll-margin keeps the anchored row
+   clear of the top so the just-reviewed row above stays partly visible. */
+tr[id^="decision-"] {
+    scroll-margin-top: 5rem;
+}
+
+tr[id^="decision-"]:target,
+tr[id^="decision-"]:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+tr[id^="decision-"]:focus:not(:focus-visible) {
+    outline: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    tr[id^="decision-"]:target {
+        animation: decision-target-fade 2s ease-out 1;
+    }
+}
+
+@keyframes decision-target-fade {
+    from {
+        background: rgba(232, 163, 61, 0.22);
+    }
+    to {
+        background: transparent;
     }
 }
 
@@ -542,7 +1029,47 @@ section {
     margin-top: 0.5rem;
 }
 
-/* Step-up strip and overlay */
+/* Progressive-disclosure add/edit forms: the summary stands in for the
+   section's former <h3>, so data-entry fields stay collapsed until the
+   operator opens them.  Reopened by the server (form= query) on a
+   validation error, or when the underlying list is empty. */
+
+.disclosure-form {
+    margin: 1.1rem 0 0;
+}
+
+.disclosure-form > summary {
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--ink);
+    padding: 0.2rem 0;
+}
+
+.disclosure-form > summary::-webkit-details-marker {
+    display: none;
+}
+
+.disclosure-form > summary::before {
+    content: "+";
+    display: inline-block;
+    width: 1rem;
+    font-weight: 700;
+    color: var(--accent);
+}
+
+.disclosure-form[open] > summary::before {
+    content: "\2212";
+}
+
+.disclosure-form > summary:hover {
+    color: var(--accent-strong);
+}
 
 .step-up-strip {
     display: flex;
@@ -560,6 +1087,11 @@ section {
 }
 
 .step-up-popover {
+    /* border-box: the width calc already accounts for the page gutter, so
+       the 2rem horizontal padding must come out of it, not add to it.
+       content-box made the popover 4rem wider than the viewport allowance,
+       which produced a horizontal scrollbar on narrow viewports. */
+    box-sizing: border-box;
     background: var(--panel);
     color: var(--ink);
     border: 1px solid var(--panel-border);
@@ -661,6 +1193,31 @@ section {
 
 .sort-indicator {
     margin-left: 0.25rem;
+    font-size: 0.78em;
+}
+
+/* Client-sorted table headers (live-refreshed tables sort in the browser). */
+button.client-sort {
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    font-weight: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+
+button.client-sort:hover {
+    color: var(--accent-strong);
+}
+
+th[aria-sort="ascending"] button.client-sort::after {
+    content: " \25B2";
+    font-size: 0.78em;
+}
+
+th[aria-sort="descending"] button.client-sort::after {
+    content: " \25BC";
     font-size: 0.78em;
 }
 
@@ -899,4 +1456,149 @@ section {
 .inline-checkbox input {
     width: auto;
     margin: 0;
+}
+
+/* Decision review and bans */
+
+.decision-review-form {
+    margin-top: 1rem;
+}
+
+.decision-review-form select {
+    display: block;
+    width: min(100%, 16rem);
+    padding: 0.55rem 0.65rem;
+    margin-top: 0.3rem;
+    background: var(--bg-raised);
+    color: var(--ink);
+    border: 1px solid var(--panel-border);
+    border-radius: 0.4rem;
+    box-sizing: border-box;
+}
+
+.decision-inline-review {
+    margin-top: 0.45rem;
+}
+
+.decision-inline-actions {
+    display: flex;
+    gap: 0.45rem;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.decision-inline-form,
+.decision-inline-form button,
+.decision-inline-review .step-up-trigger {
+    margin-top: 0;
+}
+
+.decision-inline-review .step-up-fallback {
+    margin-left: 0;
+}
+
+.rationale-toggle {
+    width: 2rem;
+    height: 2rem;
+    margin-top: 0;
+    padding: 0;
+    background: var(--bg-raised);
+    color: var(--ink);
+    border: 1px solid var(--panel-border);
+    border-radius: 0.4rem;
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1;
+}
+
+.rationale-toggle:hover {
+    border-color: var(--accent);
+    color: var(--accent-strong);
+    background: var(--bg-raised);
+}
+
+.rationale-detail-row td {
+    white-space: normal;
+}
+
+.rationale-detail-text {
+    margin-top: 0.45rem;
+    color: var(--ink);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.rationale-events {
+    margin-top: 0.75rem;
+}
+
+.rationale-events-summary {
+    margin: 0 0 0.5rem;
+    color: var(--ink);
+    line-height: 1.45;
+}
+
+.rationale-event {
+    margin-top: 0.6rem;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-2, rgba(127, 127, 127, 0.06));
+}
+
+.rationale-event-head {
+    margin: 0 0 0.4rem;
+    font-size: 0.9rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: baseline;
+}
+
+.rationale-event-meta {
+    font-weight: normal;
+    color: var(--ink-muted, var(--ink));
+    overflow-wrap: anywhere;
+}
+
+.rationale-event .key-value-table {
+    margin: 0;
+}
+
+td code {
+    color: var(--ink);
+}
+
+/* DoH reconciliation proposal panel: per-router disclosures of the proposed or
+   applied address-list changes.  Kept compact so a large add set stays
+   scannable behind a summary count. */
+.doh-proposal-router {
+    margin: 0.75rem 0;
+    padding-left: 0.75rem;
+    border-left: 2px solid var(--panel-border);
+}
+
+.doh-proposal-router h4 {
+    margin: 0 0 0.25rem;
+}
+
+.doh-proposal-list {
+    margin: 0.25rem 0;
+}
+
+.doh-probe-subrow th[scope="row"] {
+    padding-left: 1.75rem;
+    font-weight: 400;
+    color: var(--text-muted, inherit);
+}
+
+.doh-proposal-list summary {
+    cursor: pointer;
+    color: var(--accent-strong);
+}
+
+.doh-proposal-list ul {
+    margin: 0.35rem 0 0.5rem;
+    max-height: 16rem;
+    overflow-y: auto;
 }

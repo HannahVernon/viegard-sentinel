@@ -7,6 +7,7 @@
 # see .gitignore).  The directory is mounted read-only and the file name is
 # the secret name, e.g. ./secrets/yahoo-imap-password.  Admin bootstrap
 # uses ./secrets/viegard-admin-bootstrap-password for the first operator.
+# The router registry credential key is ./secrets/viegard-router-credentials-key.
 #
 # IMPORTANT: the viegard-pipeline and viegard-admin containers run as the
 # non-root 'app' user (UID 1654) from the .NET base images, so each secret
@@ -19,7 +20,7 @@
 
 services:
   viegard-db:
-    image: postgres:17
+    image: ${POSTGRES_IMAGE:-postgres:17}
     container_name: viegard-db
     restart: unless-stopped
     environment:
@@ -31,8 +32,10 @@ services:
       - ./secrets:/run/viegard/secrets:ro
     # No published ports: only containers on this compose network reach the
     # database.  When a satellite pipeline instance on another host needs
-    # access, publish 5432 bound to the LAN interface and firewall it to
-    # that host explicitly.
+    # access, publish 5432 bound to the LAN interface, enable server TLS
+    # (ssl=on) with hostssl-only pg_hba.conf lines for viegard_sat_ roles,
+    # and add the DOCKER-USER rule that restricts 5432 to the satellite IPs.
+    # All three are REQUIRED (docs/satellite-windows.md, docs/deployment.md).
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U viegard -d viegard" ]
       interval: 10s
@@ -42,7 +45,7 @@ services:
   # Nightly logical backups (D-0024): custom-format pg_dump written to the
   # VM disk; 14 days retained.  Runs once per ~24h in a simple loop.
   viegard-db-backup:
-    image: postgres:17
+    image: ${POSTGRES_IMAGE:-postgres:17}
     container_name: viegard-db-backup
     restart: unless-stopped
     depends_on:
@@ -70,6 +73,9 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.pipeline
+      args:
+        DOTNET_SDK_IMAGE: ${DOTNET_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}
+        DOTNET_RUNTIME_IMAGE: ${DOTNET_RUNTIME_IMAGE:-mcr.microsoft.com/dotnet/runtime:10.0}
     container_name: viegard-pipeline
     restart: unless-stopped
     depends_on:
@@ -81,12 +87,29 @@ services:
       Logging__LogLevel__Microsoft.EntityFrameworkCore: Warning
       Viegard__Secrets__Provider: file
       Viegard__Secrets__Directory: /run/viegard/secrets
-      # Roles this instance runs (D-0011); all roles by default.
+      # Roles this instance runs (D-0011).  Roles are declared explicitly;
+      # the image bakes in none (least privilege - a host with no declared
+      # roles fails startup validation rather than guessing).  The
+      # correlation, policy, actions, and maintenance roles are singletons:
+      # exactly one instance in the deployment may carry each.
+      Viegard__Host__Roles__0: sources
+      Viegard__Host__Roles__1: correlation
+      Viegard__Host__Roles__2: classification
+      Viegard__Host__Roles__3: policy
+      Viegard__Host__Roles__4: actions
+      Viegard__Host__Roles__5: maintenance
       Viegard__Host__InstanceId: pipeline-1
       # Connection string components; the password is read via the secret
       # file viegard-db-password, never placed here.
       Viegard__Persistence__Provider: postgres
       Viegard__Database__Host: viegard-db
+      # TLS (D-0062): the compose service name is private to the compose
+      # network, so plaintext is permitted there and the unset default is
+      # Prefer.  Any other host defaults to VerifyFull and rejects Disable,
+      # Allow, and Prefer.  To encrypt this hop too, enable ssl on the
+      # postgres container and use Require, VerifyCA, or VerifyFull with
+      # Viegard__Database__RootCertificate.
+      Viegard__Database__SslMode: Disable
       Viegard__Database__Name: viegard
       Viegard__Database__Username: viegard
       # PostgreSQL schema that holds every Viegard object (created on
@@ -110,6 +133,9 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.admin
+      args:
+        DOTNET_SDK_IMAGE: ${DOTNET_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}
+        DOTNET_ASPNET_IMAGE: ${DOTNET_ASPNET_IMAGE:-mcr.microsoft.com/dotnet/aspnet:10.0}
     container_name: viegard-admin
     restart: unless-stopped
     depends_on:
@@ -123,6 +149,13 @@ services:
       Viegard__Secrets__Directory: /run/viegard/secrets
       Viegard__Persistence__Provider: postgres
       Viegard__Database__Host: viegard-db
+      # TLS (D-0062): the compose service name is private to the compose
+      # network, so plaintext is permitted there and the unset default is
+      # Prefer.  Any other host defaults to VerifyFull and rejects Disable,
+      # Allow, and Prefer.  To encrypt this hop too, enable ssl on the
+      # postgres container and use Require, VerifyCA, or VerifyFull with
+      # Viegard__Database__RootCertificate.
+      Viegard__Database__SslMode: Disable
       Viegard__Database__Name: viegard
       Viegard__Database__Username: viegard
       Viegard__Database__Schema: viegard

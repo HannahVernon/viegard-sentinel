@@ -7,19 +7,28 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Viegard.AdminApi;
+using Viegard.AdminApi.Api;
 using Viegard.AdminApi.Auth;
 using Viegard.AdminApi.Components;
 using Viegard.AdminApi.Configuration;
+using Viegard.AdminApi.Decisions;
+using Viegard.AdminApi.Errors;
 using Viegard.AdminApi.Signatures;
+using Viegard.Actions.MikroTik;
+using Viegard.Application.Actions;
 using Viegard.Application.Audit;
 using Viegard.Application.Auth;
+using Viegard.Application.Classifiers;
 using Viegard.Application.Configuration;
+using Viegard.Application.Detection;
+using Viegard.Application.Policy;
 using Viegard.Application.Queues;
 using Viegard.Application.Retention;
 using Viegard.Application.Secrets;
 using Viegard.Application.Stores;
 using Viegard.Application.Telemetry;
 using Viegard.Domain.Incidents;
+using Viegard.Inference.Ollama;
 using Viegard.Persistence.InMemory;
 using Viegard.Persistence.Postgres;
 
@@ -80,7 +89,56 @@ builder.Services
     .ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<AdminAuthOptions>, AdminAuthOptionsValidator>();
 
+builder.Services
+    .AddOptions<DetectionOptions>()
+    .Bind(builder.Configuration.GetSection(DetectionOptions.SectionName))
+    .Validate(o => o.MaxInputCharsToScan > 0, "Detection MaxInputCharsToScan must be positive.")
+    .Validate(o => o.MaxEvidencePerRule > 0, "Detection MaxEvidencePerRule must be positive.")
+    .ValidateOnStart();
+
+builder.Services
+    .AddOptions<PolicyOptions>()
+    .Bind(builder.Configuration.GetSection(PolicyOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<PolicyOptions>, PolicyOptionsValidator>();
+builder.Services
+    .AddOptions<ClassifierOptions>()
+    .Bind(builder.Configuration.GetSection(ClassifierOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<ClassifierOptions>, ClassifierOptionsValidator>();
+builder.Services
+    .AddOptions<Viegard.Application.Burst.BurstDetectionOptions>()
+    .Bind(builder.Configuration.GetSection(Viegard.Application.Burst.BurstDetectionOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<Viegard.Application.Burst.BurstDetectionOptions>, Viegard.Application.Burst.BurstDetectionOptionsValidator>();
+builder.Services
+    .AddOptions<Viegard.Application.Coalescing.IncidentCoalescingOptions>()
+    .Bind(builder.Configuration.GetSection(Viegard.Application.Coalescing.IncidentCoalescingOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<Viegard.Application.Coalescing.IncidentCoalescingOptions>, Viegard.Application.Coalescing.IncidentCoalescingOptionsValidator>();
+builder.Services
+    .AddOptions<SessionSecurityOptions>()
+    .Bind(builder.Configuration.GetSection(SessionSecurityOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<SessionSecurityOptions>, SessionSecurityOptionsValidator>();
+builder.Services
+    .AddOptions<JetPackFeedOptions>()
+    .Bind(builder.Configuration.GetSection(JetPackFeedOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<JetPackFeedOptions>, JetPackFeedOptionsValidator>();
+builder.Services
+    .AddOptions<Viegard.Application.Doh.DohBlocklistOptions>()
+    .Bind(builder.Configuration.GetSection(Viegard.Application.Doh.DohBlocklistOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<Viegard.Application.Doh.DohBlocklistOptions>, Viegard.Application.Doh.DohBlocklistOptionsValidator>();
+builder.Services
+    .AddOptions<LocalModelAdvisorOptions>()
+    .Bind(builder.Configuration.GetSection(LocalModelAdvisorOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<LocalModelAdvisorOptions>, LocalModelAdvisorOptionsValidator>();
+
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddRazorComponents();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddDataProtection();
@@ -89,7 +147,9 @@ builder.Services.AddSingleton<TotpService>();
 builder.Services.AddSingleton<RecoveryCodeService>();
 builder.Services.AddSingleton<AdminPasswordService>();
 builder.Services.AddSingleton<PendingTwoFactorCookie>();
+builder.Services.AddSingleton<TotpSetupCookie>();
 builder.Services.AddSingleton<RecoveryCodesCookie>();
+builder.Services.AddSingleton<NewAppPasswordCookie>();
 builder.Services.AddSingleton<WebAuthnStateCookie>();
 builder.Services.AddSingleton<WebAuthnConfigurationProvider>();
 builder.Services.AddSingleton<IWebAuthnService, Fido2WebAuthnService>();
@@ -97,6 +157,26 @@ builder.Services.AddSingleton<AdminAuthAuditor>();
 builder.Services.AddSingleton<AdminConfigAuditor>();
 builder.Services.AddSingleton<SatelliteRoleCredentialCookie>();
 builder.Services.AddScoped<AdminCookieAuthenticationEvents>();
+builder.Services.AddSingleton<IRouterCredentialProtector, AesGcmRouterCredentialProtector>();
+builder.Services.AddSingleton<ISecondFactorSecretProtector, AesGcmSecondFactorSecretProtector>();
+builder.Services.AddSingleton<RouterCertificateFetcher>();
+builder.Services.AddSingleton<RouterConnectivityTester>();
+builder.Services.AddSingleton<DecisionTargetResolver>();
+builder.Services.AddSingleton<ClassifierSettingsSource>();
+builder.Services.AddSingleton<Viegard.Application.Burst.BurstDetectionSettingsSource>();
+builder.Services.AddSingleton<Viegard.Application.Doh.DohBlocklistSettingsSource>();
+builder.Services.AddSingleton<Viegard.Application.Coalescing.IncidentCoalescingSettingsSource>();
+builder.Services.AddSingleton<SessionSecuritySettingsSource>();
+builder.Services.AddSingleton<IPendingStepUpActionStore, InMemoryPendingStepUpActionStore>();
+builder.Services.AddSingleton<PolicyThresholdSource>();
+builder.Services.AddSingleton<LocalModelAdvisorSource>();
+builder.Services.AddSingleton<LocalModelAdvisorCategoryBandSource>();
+builder.Services.AddSingleton<LocalModelAdvisorInjectionPatternSource>();
+builder.Services.AddSingleton<LocalModelAdvisorInjectionDetector>();
+builder.Services.AddSingleton<LocalModelAdvisorPromptTemplateSource>();
+builder.Services.AddSingleton<Viegard.Application.Inference.Validation.ClassificationOutputValidator>();
+builder.Services.AddSingleton(new HttpClient());
+builder.Services.AddViegardOllamaInference();
 
 builder.Services
     .AddOptions<AdminWebAuthnOptions>()
@@ -117,8 +197,18 @@ builder.Services
         options.AccessDeniedPath = "/login";
         options.EventsType = typeof(AdminCookieAuthenticationEvents);
         options.SlidingExpiration = false;
-    });
-builder.Services.AddAuthorization();
+    })
+    .AddScheme<AuthenticationSchemeOptions, AppPasswordAuthenticationHandler>(AppPasswordDefaults.SchemeName, null);
+builder.Services.AddAuthorization(options =>
+{
+    // Read-only API endpoints accept either an interactive cookie session or
+    // a read-only app password.  Every other endpoint keeps the default
+    // policy, which authenticates via the cookie scheme only, so tokens are
+    // fail-closed outside the opted-in surface.
+    options.AddPolicy(AppPasswordDefaults.ReadOnlyApiPolicy, policy => policy
+        .AddAuthenticationSchemes(CookieAuthenticationDefaults.AuthenticationScheme, AppPasswordDefaults.SchemeName)
+        .RequireAuthenticatedUser());
+});
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -183,33 +273,69 @@ switch (persistenceProvider)
         builder.Services.AddSingleton<IEventStore, InMemoryEventStore>();
         builder.Services.AddSingleton<IIncidentStore, InMemoryIncidentStore>();
         builder.Services.AddSingleton<IClassificationStore, InMemoryClassificationStore>();
-        builder.Services.AddSingleton<IDecisionStore, InMemoryDecisionStore>();
+        builder.Services.AddSingleton<IDecisionStore>(sp =>
+            new InMemoryDecisionStore(sp.GetRequiredService<IClassificationStore>() as InMemoryClassificationStore));
         builder.Services.AddSingleton<IActionStore, InMemoryActionStore>();
         builder.Services.AddSingleton<ICorrectionStore, InMemoryCorrectionStore>();
         builder.Services.AddSingleton<IAdminUserStore, InMemoryAdminUserStore>();
         builder.Services.AddSingleton<IAdminSessionStore, InMemoryAdminSessionStore>();
+        builder.Services.AddSingleton<IAdminErrorStore, InMemoryAdminErrorStore>();
+        builder.Services.AddSingleton<IAppPasswordStore, InMemoryAppPasswordStore>();
         builder.Services.AddSingleton<IAuditLedger, InMemoryAuditLedger>();
+        builder.Services.AddSingleton<IActiveBanStore, InMemoryActiveBanStore>();
         builder.Services.AddSingleton<IQueueTelemetryStore, InMemoryQueueTelemetryStore>();
+        builder.Services.AddSingleton<IInstanceRegistryStore, InMemoryInstanceRegistryStore>();
         builder.Services.AddSingleton<ISourceOffsetStore, InMemorySourceOffsetStore>();
         builder.Services.AddSingleton<ICustomSignatureStore, InMemoryCustomSignatureStore>();
+        builder.Services.AddSingleton<IIngestionFilterStore, InMemoryIngestionFilterStore>();
         builder.Services.AddSingleton<IRetentionSettingsStore, InMemoryRetentionSettingsStore>();
+        builder.Services.AddSingleton<IJetPackFeedSettingsStore, InMemoryJetPackFeedSettingsStore>();
+        builder.Services.AddSingleton<IJetPackDesiredAddressStore, InMemoryJetPackDesiredAddressStore>();
+        builder.Services.AddSingleton<ILocalModelAdvisorSettingsStore, InMemoryLocalModelAdvisorSettingsStore>();
+        builder.Services.AddSingleton<ILocalModelAdvisorCategoryBandStore, InMemoryLocalModelAdvisorCategoryBandStore>();
+        builder.Services.AddSingleton<ILocalModelAdvisorInjectionPatternStore, InMemoryLocalModelAdvisorInjectionPatternStore>();
+        builder.Services.AddSingleton<ILocalModelAdvisorPromptTemplateStore, InMemoryLocalModelAdvisorPromptTemplateStore>();
+        builder.Services.AddSingleton<ILocalModelAdvisorResponseCacheStore, InMemoryLocalModelAdvisorResponseCacheStore>();
+        builder.Services.AddSingleton<ILocalModelAdvisorConsultStore, InMemoryLocalModelAdvisorConsultStore>();
+        builder.Services.AddSingleton<IPolicyThresholdSettingsStore, InMemoryPolicyThresholdSettingsStore>();
+        builder.Services.AddSingleton<IClassifierSettingsStore, InMemoryClassifierSettingsStore>();
+        builder.Services.AddSingleton<Viegard.Application.Burst.IBurstDetectionSettingsStore, InMemoryBurstDetectionSettingsStore>();
+        builder.Services.AddSingleton<Viegard.Application.Doh.IDohBlocklistSettingsStore, InMemoryDohBlocklistSettingsStore>();
+        builder.Services.AddSingleton<Viegard.Application.Doh.IDohDesiredAddressStore, InMemoryDohDesiredAddressStore>();
+        builder.Services.AddSingleton<Viegard.Application.Doh.IDohProbeResultStore, InMemoryDohProbeResultStore>();
+        builder.Services.AddSingleton<Viegard.Application.Doh.IDohReconciliationProposalStore, InMemoryDohReconciliationProposalStore>();
+        builder.Services.AddSingleton<Viegard.Application.Doh.IDohProbeSummaryStore, InMemoryDohProbeSummaryStore>();
+        builder.Services.AddSingleton<Viegard.Application.Doh.IDohProbeTrigger, InMemoryDohProbeTrigger>();
+        builder.Services.AddSingleton<Viegard.Application.Coalescing.IIncidentCoalescingSettingsStore, InMemoryIncidentCoalescingSettingsStore>();
+        builder.Services.AddSingleton<ISessionSecuritySettingsStore, InMemorySessionSecuritySettingsStore>();
+        builder.Services.AddSingleton<IPolicyPostureSettingsStore, InMemoryPolicyPostureSettingsStore>();
         builder.Services.AddSingleton<ISatelliteRoleStore, InMemorySatelliteRoleStore>();
+        builder.Services.AddSingleton<IMikroTikRouterStore, InMemoryMikroTikRouterStore>();
+        builder.Services.AddSingleton<IHostUpgradeCommandStore, InMemoryHostUpgradeCommandStore>();
 
         var eventsQueue = new ChannelWorkQueue<Guid>("events");
         var incidentsQueue = new ChannelWorkQueue<IncidentWorkItem>("incidents");
         var classificationsQueue = new ChannelWorkQueue<ClassificationWorkItem>("classifications");
+        var actionsQueue = new ChannelWorkQueue<ActionWorkItem>("actions");
         builder.Services.AddSingleton<IWorkQueue<Guid>>(eventsQueue);
         builder.Services.AddSingleton<IQueueStatsSource>(eventsQueue);
         builder.Services.AddSingleton<IWorkQueue<IncidentWorkItem>>(incidentsQueue);
         builder.Services.AddSingleton<IQueueStatsSource>(incidentsQueue);
         builder.Services.AddSingleton<IWorkQueue<ClassificationWorkItem>>(classificationsQueue);
         builder.Services.AddSingleton<IQueueStatsSource>(classificationsQueue);
+        builder.Services.AddSingleton<IWorkQueue<ActionWorkItem>>(actionsQueue);
+        builder.Services.AddSingleton<IQueueStatsSource>(actionsQueue);
         break;
 
     default:
         throw new InvalidOperationException(
             $"Unknown persistence provider '{persistenceProvider}'.  Supported: inmemory, postgres.");
 }
+
+builder.Services.AddHostedService<AdminInstanceRegistrationService>();
+builder.Services.AddHostedService<AdminLocalModelAdvisorRefreshWorker>();
+builder.Services.AddHostedService<AdminSessionSecurityRefreshWorker>();
+builder.Services.AddHostedService<Viegard.AdminApi.Configuration.RouterCredentialReprotectService>();
 
 var app = builder.Build();
 
@@ -272,6 +398,46 @@ app.Use(async (context, next) =>
 {
     var path = context.Request.Path;
     var authenticated = context.User.Identity?.IsAuthenticated == true;
+    if (!authenticated
+        && AppPasswordRequests.HasAppPasswordBearer(context)
+        && AppPasswordRequests.EndpointAcceptsAppPasswords(context))
+    {
+        // UseAuthentication populated context.User from the default cookie
+        // scheme only, so app-password bearers must authenticate here or
+        // this gate cookie-challenges them before endpoint authorization
+        // ever consults the scheme.  Only endpoints opted into the
+        // read-only policy are considered, so a token principal never
+        // widens the authenticated surface.
+        var appPasswordResult = await context.AuthenticateAsync(AppPasswordDefaults.SchemeName).ConfigureAwait(false);
+        if (appPasswordResult.Succeeded)
+        {
+            context.User = appPasswordResult.Principal;
+            authenticated = true;
+        }
+        else
+        {
+            // An explicitly presented token that fails answers 401 rather
+            // than a login-page redirect: honest API semantics.  The body
+            // is written directly (with status-code pages disabled for
+            // this response) because an empty 401 would be re-executed by
+            // UseStatusCodePagesWithReExecute into /not-found, whose
+            // cookie challenge turns the answer back into a login
+            // redirect (found by external review of PR #97).
+            var statusCodePages = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IStatusCodePagesFeature>();
+            if (statusCodePages is not null)
+            {
+                statusCodePages.Enabled = false;
+            }
+
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(
+                """{"error":"App password was not accepted.  It may be malformed, revoked, or expired."}""",
+                context.RequestAborted).ConfigureAwait(false);
+            return;
+        }
+    }
+
     // Endpoint metadata is the source of truth for anonymous access: it
     // covers MapStaticAssets (whose asset URLs are fingerprinted in
     // Production, e.g. /app.<hash>.css) and [AllowAnonymous] components.
@@ -315,19 +481,49 @@ app.MapGet("/healthz", () => Results.Ok(new { status = "healthy", service = "vie
     .AllowAnonymous();
 app.MapGet("/status/queues", async (
     IQueueTelemetryStore telemetry,
+    IInstanceRegistryStore registry,
     IRetentionSettingsStore retentionSettings,
     UserDisplay display,
     CancellationToken cancellationToken) =>
 {
     await display.InitializeAsync().ConfigureAwait(false);
     var snapshots = await telemetry.GetLatestAsync(cancellationToken).ConfigureAwait(false);
+    var registrations = await registry.ListAsync(cancellationToken).ConfigureAwait(false);
     var settings = await retentionSettings.GetAsync(cancellationToken).ConfigureAwait(false);
-    var payload = QueueStatusPayload.Build(snapshots, DateTimeOffset.UtcNow, display.Format, settings);
+    var payload = QueueStatusPayload.Build(snapshots, registrations, DateTimeOffset.UtcNow, display.Format, settings);
     return Results.Json(payload);
-}).RequireAuthorization();
+}).RequireAuthorization(AppPasswordDefaults.ReadOnlyApiPolicy);
+app.MapGet("/status/upgrades", async (
+    IHostUpgradeCommandStore hostUpgrades,
+    UserDisplay display,
+    CancellationToken cancellationToken) =>
+{
+    var payload = await HostUpgradeStatusEndpoint
+        .BuildPayloadAsync(hostUpgrades, display, cancellationToken)
+        .ConfigureAwait(false);
+    return Results.Json(payload);
+}).RequireAuthorization(AppPasswordDefaults.ReadOnlyApiPolicy);
+app.MapGet("/status/bans", async (
+    IActiveBanStore activeBans,
+    IActionStore actionStore,
+    UserDisplay display,
+    CancellationToken cancellationToken) =>
+{
+    await display.InitializeAsync().ConfigureAwait(false);
+    var now = DateTimeOffset.UtcNow;
+    var bans = await activeBans.ListUnexpiredAsync(now, cancellationToken).ConfigureAwait(false);
+    var recent = await actionStore
+        .ListRecentByProviderAsync(MikroTikBanActionProvider.MikroTikProviderId, 50, cancellationToken)
+        .ConfigureAwait(false);
+    return Results.Json(BanStatusPayload.Build(bans, recent, now, display.Format));
+}).RequireAuthorization(AppPasswordDefaults.ReadOnlyApiPolicy);
 app.MapAdminAuthEndpoints();
+app.MapAdminAppPasswordEndpoints();
+app.MapReadOnlyApiEndpoints();
 app.MapAdminSignatureEndpoints();
 app.MapAdminConfigurationEndpoints();
+app.MapAdminDecisionEndpoints();
+app.MapAdminErrorEndpoints();
 app.MapStaticAssets().AllowAnonymous();
 app.MapRazorComponents<App>();
 

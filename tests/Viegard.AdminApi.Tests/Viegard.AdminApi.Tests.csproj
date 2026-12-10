@@ -10,6 +10,8 @@
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <!-- Fido2 4.0.1 brings System.Formats.Cbor 9.0.0 (GHSA-vmv3-wvjp-wqpj); the shipped app uses the in-box net10 copy. -->
+    <PackageReference Include="System.Formats.Cbor" Version="9.0.24" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
   </ItemGroup>
@@ -20,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Viegard.AdminApi\Viegard.AdminApi.csproj" />
+    <ProjectReference Include="..\..\src\Viegard.Actions.MikroTik\Viegard.Actions.MikroTik.csproj" />
   </ItemGroup>
 
 </Project>

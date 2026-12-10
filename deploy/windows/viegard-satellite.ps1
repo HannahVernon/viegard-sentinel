@@ -6,13 +6,19 @@ Installs, upgrades, and reports status for a Viegard Windows satellite.
 Publishes Viegard.PipelineHost as a self-contained win-x64 application, configures it for the sources role only, stores the PostgreSQL password in a locked local secret file, and registers the host as a client-specific Windows service.  The script is written for Windows PowerShell 5.1.  MDaemon is the only implemented client profile today.
 
 .PARAMETER Command
-The command to run: install, upgrade, or status.
+The command to run: install, upgrade, status, register-autoupgrade, or unregister-autoupgrade.
 
 .PARAMETER Client
 The satellite client profile to install, upgrade, or query.  Valid value today: MDaemon.
 
 .PARAMETER InstallDir
 The installation directory.  The default is C:\Program Files\Viegard Satellite\<Client>.  The app is published under the app subdirectory and secrets are stored under the secrets subdirectory.
+
+.PARAMETER RepoDir
+The managed clone directory shared by all client profiles on this host.  The default is C:\Program Files\Viegard Satellite\repo.  Install, upgrade, and register-autoupgrade create the clone here when it does not exist, and all git and publish operations use it.  Placing the clone under Program Files keeps every ancestor directory admin-writable only.
+
+.PARAMETER CloneUrl
+The repository URL used to create the managed clone when it does not exist.  When omitted, the URL is read from origin of the clone containing the running script.
 
 .PARAMETER MDaemonRoot
 The MDaemon root folder.  The default prompt value is C:\MDaemon and the folder must contain a Logs subfolder.
@@ -38,8 +44,17 @@ The PostgreSQL password as a SecureString.  It is written only to the local secr
 .PARAMETER PostgresSchema
 The PostgreSQL schema containing Viegard objects.
 
+.PARAMETER PostgresSslMode
+TLS mode for the PostgreSQL connection: Require, VerifyCA, or VerifyFull (default).  VerifyFull needs a server certificate whose name matches PostgresHost.
+
+.PARAMETER PostgresRootCertificate
+Optional path of a PEM root certificate that signed the PostgreSQL server certificate.  Requires VerifyCA or VerifyFull.
+
 .PARAMETER InstanceId
 The required unique Viegard host instance id for this MDaemon host.
+
+.PARAMETER HostUpgradeTarget
+The Admin UI upgrade target claimed by this satellite.  Defaults to the lowercase Windows computer name and must not be vm.
 
 .PARAMETER MDaemonLogKinds
 The MDaemon log kinds to enable.  Valid values are SmtpIn, SmtpOut, Imap, Pop3, Screening, and DynamicScreening.  Omit for an interactive prompt defaulting to all supported kinds.
@@ -56,18 +71,37 @@ The password used when ServiceAccount is Custom.
 .PARAMETER Force
 For install, replace an existing appsettings.Production.json without prompting.  For upgrade, republish even when git reports no incoming commits.
 
+.PARAMETER Daily
+For register-autoupgrade, create a daily scheduled task instead of the default weekly Sunday task.
+
+.PARAMETER Time
+For register-autoupgrade, the local start time in HH:mm format.  The default is 03:30.
+
 .PARAMETER Yes
 Treat confirmation prompts as approved.  Use only for automation where the disruptive steps are intentional.
+
+.PARAMETER RequireSigned
+For install and upgrade (and baked into the scheduled task by register-autoupgrade), verify the target commit, or the annotated tag named by -Pin, with git verify-commit or git verify-tag against an SSH allowed-signers file before anything is published as SYSTEM.  Fails closed: a missing file, missing ssh-keygen, or a bad or unknown signature stops the command without changing the working tree.  Without this switch the update is unverified and the script warns, unless the default allowed-signers file exists, which turns verification on for every invocation (including the UI-driven launch, which passes no flags).
+
+.PARAMETER AllowedSignersFile
+The allowed-signers file used with -RequireSigned.  The default is C:\Program Files\Viegard Satellite\allowed_signers.  Only SYSTEM and Administrators may own or modify it.
+
+.PARAMETER Pin
+Deploy exactly this commit SHA or tag instead of the tracked branch tip.  The clone is left on a detached HEAD.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("install", "upgrade", "status")]
+    [ValidateSet("install", "upgrade", "status", "register-autoupgrade", "unregister-autoupgrade")]
     [string]$Command,
 
     [string]$Client,
 
     [string]$InstallDir,
+
+    [string]$RepoDir,
+
+    [string]$CloneUrl,
 
     [string]$MDaemonRoot,
 
@@ -86,7 +120,14 @@ param(
 
     [string]$PostgresSchema = "viegard",
 
+    [ValidateSet("Require", "VerifyCA", "VerifyFull")]
+    [string]$PostgresSslMode = "VerifyFull",
+
+    [string]$PostgresRootCertificate,
+
     [string]$InstanceId,
+
+    [string]$HostUpgradeTarget,
 
     [string[]]$MDaemonLogKinds,
 
@@ -98,7 +139,17 @@ param(
 
     [switch]$Force,
 
-    [switch]$Yes
+    [switch]$Daily,
+
+    [string]$Time = "03:30",
+
+    [switch]$Yes,
+
+    [switch]$RequireSigned,
+
+    [string]$AllowedSignersFile,
+
+    [string]$Pin
 )
 
 Set-StrictMode -Version 2.0
@@ -110,6 +161,10 @@ $script:ClientProfile = $null
 $script:ServiceName = $null
 $script:ServiceDisplayName = $null
 $script:ServiceDescription = $null
+$script:DeployedCommitFileName = ".deployed-commit"
+$script:AutoUpgradeTaskNamePrefix = "ViegardSatellite"
+$script:AutoUpgradeTaskNameSuffix = "AutoUpgrade"
+$script:HostUpgradeStateRootName = "Viegard"
 
 foreach ($providedName in $PSBoundParameters.Keys) {
     $script:ProvidedParameters[$providedName] = $true
@@ -180,13 +235,16 @@ function Stop-WithMessage {
 
 function Write-Usage {
     $lines = @(
-        "Usage: .\deploy\windows\viegard-satellite.ps1 <install|upgrade|status> -Client MDaemon [options]",
+        "Usage: .\deploy\windows\viegard-satellite.ps1 <install|upgrade|status|register-autoupgrade|unregister-autoupgrade> -Client MDaemon [options]",
         "",
         "Install example:",
         "  .\deploy\windows\viegard-satellite.ps1 install -Client MDaemon -InstanceId mdaemon-MAIL01",
         "",
         "Automation example:",
-        "  .\deploy\windows\viegard-satellite.ps1 install -Yes -Client MDaemon -ServiceAccount VirtualAccount -MDaemonRoot C:\MDaemon -PostgresHost 192.0.2.10 -PostgresUsername viegard_sat_mail01 -PostgresPassword (Read-Host -AsSecureString) -InstanceId mdaemon-MAIL01",
+        "  .\deploy\windows\viegard-satellite.ps1 install -Yes -Client MDaemon -ServiceAccount VirtualAccount -MDaemonRoot C:\MDaemon -PostgresHost 192.0.2.10 -PostgresUsername viegard_sat_mail01 -PostgresPassword (Read-Host -AsSecureString) -InstanceId mdaemon-MAIL01 -HostUpgradeTarget mail01",
+        "",
+        "Auto-upgrade example:",
+        "  .\deploy\windows\viegard-satellite.ps1 register-autoupgrade -Client MDaemon -Time 03:30",
         "",
         "Run Get-Help .\deploy\windows\viegard-satellite.ps1 -Detailed for all parameters."
     )
@@ -696,6 +754,88 @@ function Get-SchemaValue {
     }
 }
 
+function Get-DefaultHostUpgradeTarget {
+    if ([string]::IsNullOrWhiteSpace($env:COMPUTERNAME)) {
+        return "windows-satellite"
+    }
+
+    $candidate = $env:COMPUTERNAME.Trim().ToLowerInvariant()
+    if ((Test-HostUpgradeTarget -Target $candidate) -and (-not $candidate.Equals("vm", [StringComparison]::Ordinal))) {
+        return $candidate
+    }
+
+    return "windows-satellite"
+}
+
+function Test-HostUpgradeTarget {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Target
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Target)) {
+        return $false
+    }
+
+    if ($Target.Length -gt 64) {
+        return $false
+    }
+
+    for ($index = 0; $index -lt $Target.Length; $index++) {
+        $character = $Target[$index]
+        if (($character -ge [char]'a' -and $character -le [char]'z') `
+            -or ($character -ge [char]'0' -and $character -le [char]'9') `
+            -or $character -eq [char]'-' `
+            -or $character -eq [char]'_') {
+            continue
+        }
+
+        return $false
+    }
+
+    return $true
+}
+
+function Get-HostUpgradeTargetValue {
+    if (Test-ParameterProvided -Name "HostUpgradeTarget") {
+        $candidate = $HostUpgradeTarget.Trim()
+        if ((Test-HostUpgradeTarget -Target $candidate) -and (-not $candidate.Equals("vm", [StringComparison]::Ordinal))) {
+            return $candidate
+        }
+
+        Stop-WithMessage "HostUpgradeTarget must use only lowercase letters, digits, dash, and underscore, must be 1-64 characters, and must not be vm."
+    }
+
+    $defaultTarget = Get-DefaultHostUpgradeTarget
+    if ($Yes.IsPresent) {
+        return $defaultTarget
+    }
+
+    while ($true) {
+        $candidate = Read-TextValue -Prompt "Admin UI upgrade target for this satellite" -DefaultValue $defaultTarget
+        if ((Test-HostUpgradeTarget -Target $candidate) -and (-not $candidate.Equals("vm", [StringComparison]::Ordinal))) {
+            return $candidate
+        }
+
+        Write-WarnLine "The upgrade target must use only lowercase letters, digits, dash, and underscore, must be 1-64 characters, and must not be vm."
+    }
+}
+
+function Get-HostUpgradeStateDirectory {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Target
+    )
+
+    $normalizedTarget = $Target.Trim()
+    if (-not (Test-HostUpgradeTarget -Target $normalizedTarget)) {
+        Stop-WithMessage "Host upgrade state directory cannot be resolved because the target is invalid: $Target"
+    }
+
+    $programDataRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+    return [System.IO.Path]::Combine($programDataRoot, $script:HostUpgradeStateRootName, $normalizedTarget)
+}
+
 function Read-SecureValue {
     while ($true) {
         $secureValue = Read-Host -Prompt "PostgreSQL password" -AsSecureString
@@ -936,6 +1076,14 @@ function Get-ServiceExecutablePath {
         }
     }
 
+    # Unquoted registrations must not be split at the first space: paths under
+    # directories such as Program Files contain spaces.  Take everything
+    # through the executable extension instead.
+    $exeIndex = $trimmedPath.IndexOf(".exe", [System.StringComparison]::OrdinalIgnoreCase)
+    if ($exeIndex -gt 0) {
+        return $trimmedPath.Substring(0, $exeIndex + 4)
+    }
+
     $spaceIndex = $trimmedPath.IndexOf(' ')
     if ($spaceIndex -gt 0) {
         return $trimmedPath.Substring(0, $spaceIndex)
@@ -981,18 +1129,98 @@ function Get-EffectiveInstallDir {
     return (Join-Path $script:DefaultInstallRoot $script:ClientProfile.Name)
 }
 
-function Get-RepositoryRoot {
-    $currentItem = Get-Item -LiteralPath $PSScriptRoot
-    while ($null -ne $currentItem) {
-        $gitPath = Join-Path $currentItem.FullName ".git"
-        if (Test-Path -LiteralPath $gitPath) {
-            return $currentItem.FullName
-        }
-
-        $currentItem = $currentItem.Parent
+function Get-ManagedRepositoryRoot {
+    if (Test-ParameterProvided -Name "RepoDir") {
+        return [System.IO.Path]::GetFullPath($RepoDir)
     }
 
-    Stop-WithMessage "Could not find the repository root from script path $PSScriptRoot."
+    return Join-Path $script:DefaultInstallRoot "repo"
+}
+
+function Get-BootstrapRepositoryRoot {
+    # The running script may be a copy inside a clone (the bootstrap case,
+    # before the managed clone exists).  Only the fixed deploy\windows offset
+    # is accepted; the resolver never walks further up the directory tree, so
+    # a .git directory planted in an ancestor cannot redirect it.
+    $candidate = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
+    if (Test-Path -LiteralPath (Join-Path $candidate ".git") -PathType Container) {
+        return $candidate
+    }
+
+    return $null
+}
+
+function Get-RepositoryRoot {
+    $managedRoot = Get-ManagedRepositoryRoot
+    if (Test-Path -LiteralPath (Join-Path $managedRoot ".git") -PathType Container) {
+        return $managedRoot
+    }
+
+    $bootstrapRoot = Get-BootstrapRepositoryRoot
+    if ($null -ne $bootstrapRoot) {
+        return $bootstrapRoot
+    }
+
+    Stop-WithMessage ("No managed clone exists at " + $managedRoot + " and the running script is not inside a git clone.  Run install or upgrade to create the managed clone.")
+}
+
+function Initialize-ManagedRepository {
+    $managedRoot = Get-ManagedRepositoryRoot
+    if (Test-Path -LiteralPath (Join-Path $managedRoot ".git") -PathType Container) {
+        Set-GitSafeDirectory -RepositoryRoot $managedRoot
+        return $managedRoot
+    }
+
+    $bootstrapRoot = Get-BootstrapRepositoryRoot
+    $cloneSourceUrl = $null
+    if (Test-ParameterProvided -Name "CloneUrl") {
+        $cloneSourceUrl = $CloneUrl
+    }
+    elseif ($null -ne $bootstrapRoot) {
+        $urlLines = @(Get-GitOutput -RepositoryRoot $bootstrapRoot -ArgumentList @("config", "--get", "remote.origin.url"))
+        if ($urlLines.Count -gt 0) {
+            $cloneSourceUrl = [string]$urlLines[0]
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($cloneSourceUrl)) {
+        Stop-WithMessage "Could not determine the repository URL for the managed clone.  Re-run with -CloneUrl."
+    }
+
+    $cloneBranch = $null
+    if ($null -ne $bootstrapRoot) {
+        $branchLines = @(Get-GitOutput -RepositoryRoot $bootstrapRoot -ArgumentList @("rev-parse", "--abbrev-ref", "HEAD"))
+        if ($branchLines.Count -gt 0 -and $branchLines[0] -ne "HEAD") {
+            $cloneBranch = [string]$branchLines[0]
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($cloneBranch)) {
+        $cloneBranch = "dev"
+    }
+
+    Write-InfoLine ("Creating the managed clone: " + $cloneSourceUrl + " (branch " + $cloneBranch + ") -> " + $managedRoot + " ...")
+    New-Directory -Path (Split-Path -Path $managedRoot -Parent)
+    & git clone --branch $cloneBranch $cloneSourceUrl $managedRoot
+    if ($LASTEXITCODE -ne 0) {
+        Stop-WithMessage "git clone failed for $cloneSourceUrl."
+    }
+
+    Set-GitSafeDirectory -RepositoryRoot $managedRoot
+    Write-InfoLine ("Created the managed clone at " + $managedRoot + ".")
+    return $managedRoot
+}
+
+function Get-SatelliteScriptPath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot
+    )
+
+    # Always reference the copy inside the repository root so the scheduled
+    # task and the upgrade agent follow the managed clone, not whichever
+    # copy of the script happens to be executing.
+    return [System.IO.Path]::GetFullPath((Join-Path $RepositoryRoot "deploy\windows\viegard-satellite.ps1"))
 }
 
 function Get-GitOutput {
@@ -1018,6 +1246,363 @@ function Get-GitOutput {
     }
 }
 
+function Test-SignedUpdatesRequired {
+    # The UI-driven upgrade fallback launches the script without flags, so the
+    # presence of the default allowed-signers file also turns verification on.
+    # Without it, an operator's intent would be lost on that launch path.
+    if ($RequireSigned.IsPresent) {
+        return $true
+    }
+
+    return (Test-Path -LiteralPath (Join-Path $script:DefaultInstallRoot "allowed_signers") -PathType Leaf)
+}
+function Test-AdministratorOnlyWritable {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    # A trust anchor that a non-administrator can rewrite defeats signature
+    # verification, so only SYSTEM, Administrators, and TrustedInstaller may
+    # own or modify the allowed-signers file.
+    $trustedSids = @(
+        "S-1-5-18",
+        "S-1-5-32-544",
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+    )
+    $acl = Get-Acl -LiteralPath $Path
+    $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($trustedSids -notcontains $ownerSid) {
+        return $false
+    }
+
+    $writeRights = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) {
+            continue
+        }
+
+        if (($rule.FileSystemRights -band $writeRights) -eq 0) {
+            continue
+        }
+
+        $ruleSid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedSids -notcontains $ruleSid) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+function Get-UpdateTargetCommit {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot
+    )
+
+    # Returns the commit to deploy and, when -Pin names a tag, the tag name.
+    $result = [pscustomobject]@{ Commit = $null; Tag = $null }
+    if (-not [string]::IsNullOrWhiteSpace($Pin)) {
+        if ($Pin -notmatch '^[A-Za-z0-9_/+][A-Za-z0-9._/+-]*$') {
+            Stop-WithMessage "-Pin must be a commit SHA or tag name (letters, digits, . _ / + - only; no leading dash)."
+        }
+
+        Push-Location $RepositoryRoot
+        try {
+            & git rev-parse --verify --quiet ("refs/tags/" + $Pin) 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $result.Tag = $Pin
+                $commitLines = @(& git rev-parse --verify --quiet ("refs/tags/" + $Pin + "^{commit}") 2>&1)
+            }
+            else {
+                $commitLines = @(& git rev-parse --verify --quiet ($Pin + "^{commit}") 2>&1)
+            }
+
+            if ($LASTEXITCODE -ne 0 -or $commitLines.Count -eq 0) {
+                Stop-WithMessage ("-Pin '" + $Pin + "' is not a known commit or tag in the clone (is it fetched from origin?).")
+            }
+
+            $result.Commit = [string]$commitLines[0]
+        }
+        finally {
+            Pop-Location
+        }
+
+        return $result
+    }
+
+    Push-Location $RepositoryRoot
+    try {
+        & git symbolic-ref --quiet HEAD 2>&1 | Out-Null
+        $onBranch = ($LASTEXITCODE -eq 0)
+    }
+    finally {
+        Pop-Location
+    }
+
+    if (-not $onBranch) {
+        Stop-WithMessage "The clone is on a detached HEAD (a previous -Pin).  Run -Pin again, or switch the clone back to a tracking branch (git switch dev in the clone) to follow the branch."
+    }
+
+    $upstreamOutput = @(Get-GitOutput -RepositoryRoot $RepositoryRoot -ArgumentList @("rev-parse", "@{u}"))
+    if ($upstreamOutput.Count -eq 0) {
+        Stop-WithMessage "The clone has no upstream branch.  Switch it to a tracking branch (for example git switch dev) or pass -Pin."
+    }
+
+    $result.Commit = [string]$upstreamOutput[0]
+    return $result
+}
+
+function Confirm-UpdateSignature {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot,
+
+        [Parameter(Mandatory = $true)]
+        [pscustomobject]$Target
+    )
+
+    if (-not (Test-SignedUpdatesRequired)) {
+        Write-WarnLine "UNVERIFIED UPDATE: signature verification was not requested, so this build trusts whatever the remote served.  Use -RequireSigned (see docs\satellite-windows.md, Signed updates)."
+        return
+    }
+
+    $signersFile = $AllowedSignersFile
+    if ([string]::IsNullOrWhiteSpace($signersFile)) {
+        $signersFile = Join-Path $script:DefaultInstallRoot "allowed_signers"
+    }
+
+    if (-not (Test-Path -LiteralPath $signersFile -PathType Leaf)) {
+        Stop-WithMessage ("-RequireSigned needs the allowed-signers file " + $signersFile + "; refusing to build.")
+    }
+
+    if (-not (Test-AdministratorOnlyWritable -Path $signersFile)) {
+        Stop-WithMessage ($signersFile + " must be owned by an administrator account and writable only by SYSTEM and Administrators; refusing to build.")
+    }
+
+    $sshKeygen = Get-Command -Name "ssh-keygen" -ErrorAction SilentlyContinue
+    if ($null -eq $sshKeygen) {
+        Stop-WithMessage "-RequireSigned needs ssh-keygen (the Windows OpenSSH client feature) and git 2.34 or later; refusing to build."
+    }
+
+    $verb = "verify-commit"
+    $object = $Target.Commit
+    if (-not [string]::IsNullOrWhiteSpace($Target.Tag)) {
+        $tagType = (@(Get-GitOutput -RepositoryRoot $RepositoryRoot -ArgumentList @("cat-file", "-t", ("refs/tags/" + $Target.Tag))))[0]
+        if ($tagType -eq "tag") {
+            $verb = "verify-tag"
+            $object = "refs/tags/" + $Target.Tag
+        }
+    }
+
+    # -c on the command line outranks any gpg.* value in the clone's own config.
+    $verifyArguments = @(
+        "-c", "gpg.format=ssh",
+        "-c", ("gpg.ssh.program=" + ($sshKeygen.Source -replace "\\", "/")),
+        "-c", ("gpg.ssh.allowedSignersFile=" + ($signersFile -replace "\\", "/")),
+        $verb,
+        $object
+    )
+    Push-Location $RepositoryRoot
+    try {
+        $verifyOutput = @(& git @verifyArguments 2>&1)
+        $verifyExit = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+
+    foreach ($verifyLine in $verifyOutput) {
+        [Console]::Out.WriteLine("  " + [string]$verifyLine)
+    }
+
+    if ($verifyExit -ne 0) {
+        Stop-WithMessage ("Signature verification FAILED for " + (Get-ShortCommit -Commit $Target.Commit) + " (" + $verb + "); refusing to build.  The working tree was not changed.")
+    }
+
+    Write-InfoLine ("Signature verified (" + $verb + ") for " + (Get-ShortCommit -Commit $Target.Commit) + ".")
+}
+
+function Move-ToVerifiedTarget {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot
+    )
+
+    # Nothing is checked out until verification passes, so an unsigned or
+    # tampered commit is never in the working tree at publish time.
+    $target = Get-UpdateTargetCommit -RepositoryRoot $RepositoryRoot
+    Confirm-UpdateSignature -RepositoryRoot $RepositoryRoot -Target $target
+
+    $headCommit = (@(Get-GitOutput -RepositoryRoot $RepositoryRoot -ArgumentList @("rev-parse", "HEAD")))[0]
+    if ($headCommit -ne $target.Commit) {
+        Push-Location $RepositoryRoot
+        try {
+            $incomingLines = @(& git log --oneline ($headCommit + ".." + $target.Commit) 2>&1)
+        }
+        finally {
+            Pop-Location
+        }
+
+        if ($LASTEXITCODE -eq 0 -and $incomingLines.Count -gt 0) {
+            Write-InfoLine "Incoming commits:"
+            foreach ($line in $incomingLines) {
+                [Console]::Out.WriteLine("  " + [string]$line)
+            }
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($Pin)) {
+        Write-InfoLine ("Pinned to " + (Get-ShortCommit -Commit $target.Commit) + "; the clone will be on a detached HEAD.")
+        Get-GitOutput -RepositoryRoot $RepositoryRoot -ArgumentList @("switch", "--detach", $target.Commit) | Out-Null
+    }
+    else {
+        Get-GitOutput -RepositoryRoot $RepositoryRoot -ArgumentList @("merge", "--ff-only", $target.Commit) | Out-Null
+    }
+
+    $newHead = (@(Get-GitOutput -RepositoryRoot $RepositoryRoot -ArgumentList @("rev-parse", "HEAD")))[0]
+    if ((Test-SignedUpdatesRequired) -and $newHead -ne $target.Commit) {
+        Stop-WithMessage ("HEAD is not at the verified commit " + (Get-ShortCommit -Commit $target.Commit) + " (local commits ahead of upstream?); refusing to build.")
+    }
+
+    return $target.Commit
+}
+
+function Set-GitSafeDirectory {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot
+    )
+
+    # Git refuses to operate on a repository owned by a different user unless
+    # the path is whitelisted ("dubious ownership").  The satellite service
+    # account and the SYSTEM auto-upgrade task both read this clone, which is
+    # typically owned by the administrator who created it, so whitelist it in
+    # the system-level git configuration that every account reads.
+    $normalizedRoot = ([System.IO.Path]::GetFullPath($RepositoryRoot)).TrimEnd("\").Replace("\", "/")
+    $existingEntries = @(& git config --system --get-all safe.directory 2>&1)
+    if ($LASTEXITCODE -eq 0) {
+        foreach ($entry in $existingEntries) {
+            $entryText = [string]$entry
+            if ($entryText -eq "*" -or $entryText.TrimEnd("/").Equals($normalizedRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                return
+            }
+        }
+    }
+
+    & git config --system --add safe.directory $normalizedRoot 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Stop-WithMessage "Failed to add $normalizedRoot to git's system-level safe.directory configuration."
+    }
+
+    Write-InfoLine ("Whitelisted " + $normalizedRoot + " in git's system-level safe.directory configuration.")
+}
+
+function Get-ShortCommit {
+    param(
+        [string]$Commit
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Commit)) {
+        return "unknown"
+    }
+
+    if ($Commit.Length -le 9) {
+        return $Commit
+    }
+
+    return $Commit.Substring(0, 9)
+}
+
+function Get-DeployedCommitPath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$AppDirectory
+    )
+
+    $markerPath = Join-Path $AppDirectory $script:DeployedCommitFileName
+    return [System.IO.Path]::GetFullPath($markerPath)
+}
+
+function Get-DeployedCommitMarker {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$AppDirectory
+    )
+
+    $markerPath = Get-DeployedCommitPath -AppDirectory $AppDirectory
+    if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+        return $null
+    }
+
+    try {
+        return ([System.IO.File]::ReadAllText($markerPath)).Trim()
+    }
+    catch {
+        Write-WarnLine "Could not read deployed commit marker: $markerPath"
+        return $null
+    }
+}
+
+function Get-DeployedCommitLabel {
+    param(
+        [string]$Commit
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Commit)) {
+        return "unknown - predates commit tracking"
+    }
+
+    return (Get-ShortCommit -Commit $Commit)
+}
+
+function Write-DeployedCommitMarker {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot,
+
+        [Parameter(Mandatory = $true)]
+        [string]$AppDirectory
+    )
+
+    $headCommit = (@(Get-GitOutput -RepositoryRoot $RepositoryRoot -ArgumentList @("rev-parse", "HEAD")))[0]
+    $markerPath = Get-DeployedCommitPath -AppDirectory $AppDirectory
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($markerPath, ($headCommit + [Environment]::NewLine), $encoding)
+    Write-InfoLine ("Recorded deployed commit " + (Get-ShortCommit -Commit $headCommit) + " in " + $markerPath + ".")
+}
+
+function Register-EventLogSource {
+    # The Windows Service host logs Warning and above to the Application
+    # event log using the application name as the source.  Without a
+    # registered source every log write throws, and that secondary failure
+    # can stop the host while hiding the original error.  Registration
+    # requires elevation; install and upgrade already run elevated.
+    $sourceName = "Viegard.PipelineHost"
+    try {
+        if ([System.Diagnostics.EventLog]::SourceExists($sourceName)) {
+            return
+        }
+    }
+    catch [System.Security.SecurityException] {
+        # SourceExists probes every log including Security.  Fall through to
+        # creation, which reports a clear error itself if something is wrong.
+    }
+
+    try {
+        New-EventLog -LogName Application -Source $sourceName -ErrorAction Stop
+        Write-InfoLine "Registered Windows event log source '$sourceName'."
+    }
+    catch {
+        Write-WarnLine ("Could not register event log source '" + $sourceName + "': " + $_.Exception.Message)
+    }
+}
+
 function Invoke-PipelinePublish {
     param(
         [Parameter(Mandatory = $true)]
@@ -1029,6 +1614,7 @@ function Invoke-PipelinePublish {
         [bool]$PreserveConfiguration = $false
     )
 
+    Register-EventLogSource
     New-Directory -Path $AppDirectory
     $configurationPath = Join-Path $AppDirectory "appsettings.Production.json"
     $savedConfiguration = $null
@@ -1058,6 +1644,8 @@ function Invoke-PipelinePublish {
     if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
         Stop-WithMessage "Publish completed, but the service executable was not found: $exePath"
     }
+
+    Write-DeployedCommitMarker -RepositoryRoot $RepositoryRoot -AppDirectory $AppDirectory
 }
 
 function New-SatelliteConfigurationJson {
@@ -1091,6 +1679,14 @@ function New-SatelliteConfigurationJson {
                 InstanceId = $InstallerConfig.InstanceId
                 Roles = @("sources")
             }
+            HostUpgradeAgent = [ordered]@{
+                Target = $InstallerConfig.HostUpgradeTarget
+                SatelliteScriptPath = $InstallerConfig.SatelliteScriptPath
+                CloneRoot = $InstallerConfig.CloneRoot
+                StateDirectory = $InstallerConfig.StateDirectory
+                ClientName = $InstallerConfig.Client
+                ScheduledTaskName = $InstallerConfig.AutoUpgradeTaskName
+            }
             Secrets = [ordered]@{
                 Provider = "file"
                 Directory = $InstallerConfig.SecretsDirectory
@@ -1105,13 +1701,209 @@ function New-SatelliteConfigurationJson {
                 Username = $InstallerConfig.PostgresUsername
                 Schema = $InstallerConfig.PostgresSchema
                 PasswordSecretName = $script:DatabasePasswordSecretName
+                SslMode = $InstallerConfig.PostgresSslMode
                 AutoMigrate = $false
+                # Satellite database roles carry CONNECTION LIMIT 16; cap the
+                # Npgsql pool well inside it, leaving headroom for the
+                # LISTEN connection and transient opens.
+                MaxPoolSize = 8
             }
             Sources = $sourcesConfiguration
         }
     }
 
+    if (-not [string]::IsNullOrWhiteSpace($InstallerConfig.PostgresRootCertificate)) {
+        $configuration.Viegard.Database.RootCertificate = $InstallerConfig.PostgresRootCertificate
+    }
+
     return ($configuration | ConvertTo-Json -Depth 20)
+}
+
+function Test-ConfigurationObject {
+    param(
+        [object]$Value
+    )
+
+    return ($null -ne $Value -and $Value -is [System.Management.Automation.PSCustomObject])
+}
+
+function Get-OrAddConfigurationSection {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Parent,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+
+        [Parameter(Mandatory = $true)]
+        [ref]$Changed
+    )
+
+    $property = $Parent.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        $section = [pscustomobject][ordered]@{}
+        Add-Member -InputObject $Parent -MemberType NoteProperty -Name $Name -Value $section
+        $Changed.Value = $true
+        return $section
+    }
+
+    if (Test-ConfigurationObject -Value $property.Value) {
+        return $property.Value
+    }
+
+    Write-WarnLine "Configuration key '$Name' exists but is not an object; leaving it unchanged."
+    return $null
+}
+
+function Add-MissingConfigurationValue {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Parent,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+
+        [AllowNull()]
+        [object]$Value,
+
+        [Parameter(Mandatory = $true)]
+        [ref]$Changed
+    )
+
+    if ($null -ne $Parent.PSObject.Properties[$Name]) {
+        return
+    }
+
+    Add-Member -InputObject $Parent -MemberType NoteProperty -Name $Name -Value $Value
+    $Changed.Value = $true
+}
+
+function New-HostUpgradeAgentConfiguration {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot
+    )
+
+    $target = Get-HostUpgradeTargetValue
+    return [pscustomobject][ordered]@{
+        Target = $target
+        SatelliteScriptPath = Get-SatelliteScriptPath -RepositoryRoot $RepositoryRoot
+        CloneRoot = $RepositoryRoot
+        StateDirectory = Get-HostUpgradeStateDirectory -Target $target
+        ClientName = $script:ClientProfile.Name
+        ScheduledTaskName = Get-AutoUpgradeTaskName
+    }
+}
+
+function Set-ManagedConfigurationValue {
+    param(
+        [Parameter(Mandatory = $true)]
+        $Parent,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+
+        [Parameter(Mandatory = $true)]
+        $Value,
+
+        [Parameter(Mandatory = $true)]
+        [ref]$Changed
+    )
+
+    # Managed values are owned by the installer: unlike Add-MissingConfigurationValue,
+    # an existing value that no longer matches is corrected, so satellites
+    # follow the managed clone when it moves.
+    $property = $Parent.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        Add-Member -InputObject $Parent -MemberType NoteProperty -Name $Name -Value $Value
+        $Changed.Value = $true
+        return
+    }
+
+    if (-not [string]::Equals([string]$property.Value, [string]$Value, [StringComparison]::OrdinalIgnoreCase)) {
+        Write-InfoLine ("Repointing configuration value " + $Name + " from '" + [string]$property.Value + "' to '" + [string]$Value + "'.")
+        $property.Value = $Value
+        $Changed.Value = $true
+    }
+}
+
+function Merge-SatelliteConfiguration {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$AppDirectory,
+
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot
+    )
+
+    $configurationPath = Join-Path $AppDirectory "appsettings.Production.json"
+    if (-not (Test-Path -LiteralPath $configurationPath -PathType Leaf)) {
+        Write-WarnLine "Cannot merge appsettings.Production.json because it was not found."
+        return $false
+    }
+
+    try {
+        $rawJson = [System.IO.File]::ReadAllText($configurationPath)
+        $configuration = $rawJson | ConvertFrom-Json
+    }
+    catch {
+        Write-WarnLine ("Cannot merge appsettings.Production.json because it could not be read: " + $_.Exception.Message)
+        return $false
+    }
+
+    if (-not (Test-ConfigurationObject -Value $configuration)) {
+        Write-WarnLine "Cannot merge appsettings.Production.json because the root JSON value is not an object."
+        return $false
+    }
+
+    $changed = $false
+    $viegardSection = Get-OrAddConfigurationSection -Parent $configuration -Name "Viegard" -Changed ([ref]$changed)
+    if ($null -eq $viegardSection) {
+        return $false
+    }
+
+    $databaseSection = Get-OrAddConfigurationSection -Parent $viegardSection -Name "Database" -Changed ([ref]$changed)
+    if ($null -ne $databaseSection) {
+        Add-MissingConfigurationValue -Parent $databaseSection -Name "MaxPoolSize" -Value 8 -Changed ([ref]$changed)
+    }
+
+    $agentProperty = $viegardSection.PSObject.Properties["HostUpgradeAgent"]
+    if ($null -eq $agentProperty) {
+        Add-Member -InputObject $viegardSection -MemberType NoteProperty -Name "HostUpgradeAgent" -Value (New-HostUpgradeAgentConfiguration -RepositoryRoot $RepositoryRoot)
+        $changed = $true
+    }
+    elseif (Test-ConfigurationObject -Value $agentProperty.Value) {
+        $configuredTarget = $null
+        if ($null -eq $agentProperty.Value.PSObject.Properties["Target"]) {
+            $configuredTarget = Get-HostUpgradeTargetValue
+            Add-MissingConfigurationValue -Parent $agentProperty.Value -Name "Target" -Value $configuredTarget -Changed ([ref]$changed)
+        }
+        else {
+            $configuredTarget = [string]$agentProperty.Value.Target
+        }
+
+        Set-ManagedConfigurationValue -Parent $agentProperty.Value -Name "SatelliteScriptPath" -Value (Get-SatelliteScriptPath -RepositoryRoot $RepositoryRoot) -Changed ([ref]$changed)
+        Set-ManagedConfigurationValue -Parent $agentProperty.Value -Name "CloneRoot" -Value $RepositoryRoot -Changed ([ref]$changed)
+        if (-not [string]::IsNullOrWhiteSpace($configuredTarget)) {
+            Add-MissingConfigurationValue -Parent $agentProperty.Value -Name "StateDirectory" -Value (Get-HostUpgradeStateDirectory -Target $configuredTarget) -Changed ([ref]$changed)
+        }
+
+        Add-MissingConfigurationValue -Parent $agentProperty.Value -Name "ClientName" -Value $script:ClientProfile.Name -Changed ([ref]$changed)
+        Add-MissingConfigurationValue -Parent $agentProperty.Value -Name "ScheduledTaskName" -Value (Get-AutoUpgradeTaskName) -Changed ([ref]$changed)
+    }
+    else {
+        Write-WarnLine "Configuration key 'HostUpgradeAgent' exists but is not an object; leaving it unchanged."
+    }
+
+    if (-not $changed) {
+        Write-InfoLine "appsettings.Production.json already contains the current satellite defaults."
+        return $false
+    }
+
+    $json = $configuration | ConvertTo-Json -Depth 20
+    Write-TextFile -Path $configurationPath -Content $json
+    Write-InfoLine "Merged satellite defaults into appsettings.Production.json (missing keys added; managed paths corrected)."
+    return $true
 }
 
 function Write-SatelliteConfiguration {
@@ -1210,6 +2002,57 @@ function Grant-ReadAccessToPath {
     $servicePrincipal = $ServiceAccountConfig.AclPrincipal
     Invoke-Icacls -ArgumentList @($Path, "/grant", "${servicePrincipal}:(OI)(CI)RX")
     Write-InfoLine "Granted the selected service account read access to $Path."
+}
+
+function Get-ServiceAclPrincipal {
+    $serviceRecord = Get-ServiceRecord
+    if ($null -eq $serviceRecord -or [string]::IsNullOrWhiteSpace([string]$serviceRecord.StartName)) {
+        return $null
+    }
+
+    $startName = [string]$serviceRecord.StartName
+    if ($startName.Equals("LocalSystem", [StringComparison]::OrdinalIgnoreCase)) {
+        return "NT AUTHORITY\SYSTEM"
+    }
+
+    if ($startName.Equals("LocalService", [StringComparison]::OrdinalIgnoreCase)) {
+        return "NT AUTHORITY\LOCAL SERVICE"
+    }
+
+    if ($startName.Equals("NetworkService", [StringComparison]::OrdinalIgnoreCase)) {
+        return "NT AUTHORITY\NETWORK SERVICE"
+    }
+
+    return $startName
+}
+
+function Set-HostUpgradeStateDirectoryAcl {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$StateDirectory,
+
+        [pscustomobject]$ServiceAccountConfig
+    )
+
+    New-Directory -Path $StateDirectory
+    if ($null -ne $ServiceAccountConfig) {
+        $servicePrincipal = $ServiceAccountConfig.AclPrincipal
+    }
+    else {
+        $servicePrincipal = Get-ServiceAclPrincipal
+    }
+
+    if ([string]::IsNullOrWhiteSpace($servicePrincipal)) {
+        Write-WarnLine "Could not determine the service account; leaving the host upgrade state directory ACL unchanged."
+        return
+    }
+
+    Invoke-Icacls -ArgumentList @(
+        $StateDirectory,
+        "/grant:r",
+        "${servicePrincipal}:(OI)(CI)M"
+    )
+    Write-InfoLine "Granted the selected service account modify access to $StateDirectory."
 }
 
 function Grant-ClientProfileAccess {
@@ -1376,7 +2219,30 @@ function Set-ServiceRegistration {
         "restart/60000/restart/300000/restart/900000"
     )
     Invoke-Sc -ArgumentList @("failureflag", $script:ServiceName, "1")
+    Set-ServiceImagePath -ExecutablePath $ExecutablePath
     Set-ServiceEnvironment
+}
+
+function Set-ServiceImagePath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExecutablePath
+    )
+
+    # Windows PowerShell 5.1 native-argument quoting can strip the embedded
+    # quotes around a binPath value on its way into sc.exe, silently
+    # registering an UNQUOTED image path.  For a path containing spaces that
+    # is both a hijack risk (the classic unquoted-service-path issue) and the
+    # cause of wrong install-directory resolution on upgrade.  Writing the
+    # registry value directly is deterministic, so enforce the quoted form
+    # here regardless of what sc.exe recorded.
+    $registryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\" + $script:ServiceName
+    $quotedImagePath = '"' + $ExecutablePath + '"'
+    $currentImagePath = (Get-ItemProperty -LiteralPath $registryPath -Name "ImagePath" -ErrorAction SilentlyContinue).ImagePath
+    if ($currentImagePath -cne $quotedImagePath) {
+        Set-ItemProperty -LiteralPath $registryPath -Name "ImagePath" -Value $quotedImagePath
+        Write-InfoLine "Enforced quoted service image path: $quotedImagePath"
+    }
 }
 
 function Get-RelevantApplicationEvents {
@@ -1448,6 +2314,52 @@ function Write-EventEntries {
     }
 }
 
+function Test-StartupErrorEvent {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$EventEntry
+    )
+
+    $providerName = [string]$EventEntry.ProviderName
+    if (-not $providerName.Equals("Viegard.PipelineHost", [StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+
+    if ($null -eq $EventEntry.Level) {
+        return $false
+    }
+
+    $levelValue = [int]$EventEntry.Level
+    return ($levelValue -gt 0 -and $levelValue -le 2)
+}
+
+function Write-StartupEventEntries {
+    param(
+        [object[]]$Events
+    )
+
+    if ($null -eq $Events -or $Events.Count -eq 0) {
+        Write-InfoLine "No new relevant Viegard Application event-log entries were found in the startup window."
+        return
+    }
+
+    Write-InfoLine "Relevant Application event-log entries from the startup window:"
+    foreach ($eventEntry in $Events) {
+        $message = ([string]$eventEntry.Message) -replace "[\r\n]+", " "
+        if ($message.Length -gt 260) {
+            $message = $message.Substring(0, 260) + "..."
+        }
+
+        $levelLabel = [string]$eventEntry.LevelDisplayName
+        if ([string]::IsNullOrWhiteSpace($levelLabel)) {
+            $levelLabel = "Level " + ([string]$eventEntry.Level)
+        }
+
+        $line = ("  {0:u} {1} {2}: {3}" -f $eventEntry.TimeCreated, $levelLabel, $eventEntry.ProviderName, $message)
+        [Console]::Out.WriteLine($line)
+    }
+}
+
 function Test-SatelliteStartup {
     param(
         [datetime]$Since
@@ -1465,13 +2377,16 @@ function Test-SatelliteStartup {
         }
 
         $events = Get-RelevantApplicationEvents -Since $Since -MaxEvents 8
+        $startupErrors = @()
         foreach ($eventEntry in $events) {
-            $message = [string]$eventEntry.Message
-            if ($message.IndexOf("starting with roles: sources", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                Write-EventEntries -Events $events
-                Write-InfoLine "Verified startup event confirming the sources role."
-                return
+            if (Test-StartupErrorEvent -EventEntry $eventEntry) {
+                $startupErrors += $eventEntry
             }
+        }
+
+        if ($startupErrors.Count -gt 0) {
+            Write-StartupEventEntries -Events $events
+            Stop-WithMessage "Service $script:ServiceName reached Running, but new Viegard.PipelineHost Error-level Application event(s) appeared during startup."
         }
 
         if ($attempt -lt 6) {
@@ -1479,8 +2394,8 @@ function Test-SatelliteStartup {
         }
     }
 
-    Write-EventEntries -Events $events
-    Stop-WithMessage "The service is Running, but no Application event confirming roles [sources] was found within 30 seconds."
+    Write-StartupEventEntries -Events $events
+    Write-InfoLine "Service $script:ServiceName is Running; no startup errors in the Application log."
 }
 
 function Start-SatelliteService {
@@ -1511,6 +2426,32 @@ function Read-ConfigFile {
         Write-WarnLine "Could not read appsettings.Production.json."
         return $null
     }
+}
+
+function Get-ConfiguredHostUpgradeStateDirectory {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallRoot
+    )
+
+    $configuration = Read-ConfigFile -InstallRoot $InstallRoot
+    if ($null -ne $configuration -and $null -ne $configuration.PSObject.Properties["Viegard"] -and $null -ne $configuration.Viegard) {
+        $viegardSection = $configuration.Viegard
+        if ($null -eq $viegardSection.PSObject.Properties["HostUpgradeAgent"]) {
+            return Get-HostUpgradeStateDirectory -Target (Get-DefaultHostUpgradeTarget)
+        }
+
+        $agentSection = $viegardSection.HostUpgradeAgent
+        if ($null -ne $agentSection -and $null -ne $agentSection.PSObject.Properties["StateDirectory"] -and (-not [string]::IsNullOrWhiteSpace([string]$agentSection.StateDirectory))) {
+            return [string]$agentSection.StateDirectory
+        }
+
+        if ($null -ne $agentSection -and $null -ne $agentSection.PSObject.Properties["Target"] -and (-not [string]::IsNullOrWhiteSpace([string]$agentSection.Target))) {
+            return Get-HostUpgradeStateDirectory -Target ([string]$agentSection.Target)
+        }
+    }
+
+    return Get-HostUpgradeStateDirectory -Target (Get-DefaultHostUpgradeTarget)
 }
 
 function Get-InstallConfiguration {
@@ -1564,6 +2505,22 @@ function Get-InstallConfiguration {
         $databaseUsername = Read-TextValue -Prompt "PostgreSQL username"
     }
 
+    # TLS is required for satellite connections (D-0062).  VerifyFull needs a
+    # server certificate whose name matches PostgresHost and that chains to a
+    # root trusted by this host or supplied through PostgresRootCertificate.
+    $databaseRootCertificate = $null
+    if (Test-ParameterProvided -Name "PostgresRootCertificate") {
+        if ([string]::IsNullOrWhiteSpace($PostgresRootCertificate) -or -not (Test-Path -LiteralPath $PostgresRootCertificate -PathType Leaf)) {
+            Stop-WithMessage "PostgresRootCertificate must be the path of an existing PEM root certificate file."
+        }
+
+        if ($PostgresSslMode -eq "Require") {
+            Stop-WithMessage "PostgresRootCertificate requires PostgresSslMode VerifyCA or VerifyFull."
+        }
+
+        $databaseRootCertificate = (Resolve-Path -LiteralPath $PostgresRootCertificate).ProviderPath
+    }
+
     $databasePassword = $null
     if (Test-Path -LiteralPath $passwordFile -PathType Leaf) {
         Write-InfoLine "Existing database password secret will be kept: $passwordFile"
@@ -1597,6 +2554,12 @@ function Get-InstallConfiguration {
         }
     }
 
+    $upgradeTarget = Get-HostUpgradeTargetValue
+    $stateDirectory = Get-HostUpgradeStateDirectory -Target $upgradeTarget
+    $repositoryRoot = Get-RepositoryRoot
+    $satelliteScriptPath = Get-SatelliteScriptPath -RepositoryRoot $repositoryRoot
+    $autoUpgradeTaskName = Get-AutoUpgradeTaskName
+
     Write-InfoLine "Testing TCP connectivity to ${databaseHostName}:$databasePort ..."
     if (-not (Test-TcpConnect -ServerName $databaseHostName -PortNumber $databasePort)) {
         Write-WarnLine "Could not connect to PostgreSQL at ${databaseHostName}:$databasePort from this host."
@@ -1621,8 +2584,15 @@ function Get-InstallConfiguration {
         PostgresDatabase = $databaseName
         PostgresUsername = $databaseUsername
         PostgresSchema = $databaseSchema
+        PostgresSslMode = $PostgresSslMode
+        PostgresRootCertificate = $databaseRootCertificate
         PostgresPassword = $databasePassword
         InstanceId = $hostInstanceId
+        HostUpgradeTarget = $upgradeTarget
+        StateDirectory = $stateDirectory
+        SatelliteScriptPath = $satelliteScriptPath
+        CloneRoot = $repositoryRoot
+        AutoUpgradeTaskName = $autoUpgradeTaskName
     }
 }
 
@@ -1638,6 +2608,8 @@ function Write-InstallSummary {
     [Console]::Out.WriteLine("  Account:      " + $InstallerConfig.ServiceAccount.AccountName + " (" + $InstallerConfig.ServiceAccount.Choice + ")")
     [Console]::Out.WriteLine("  Install dir:  " + $InstallerConfig.InstallDir)
     [Console]::Out.WriteLine("  Instance ID:  " + $InstallerConfig.InstanceId)
+    [Console]::Out.WriteLine("  Upgrade target: " + $InstallerConfig.HostUpgradeTarget)
+    [Console]::Out.WriteLine("  Upgrade state: " + $InstallerConfig.StateDirectory)
     $summaryLines = & $script:ClientProfile.GetSummaryLines $InstallerConfig.ProfileSettings
     foreach ($summaryLine in $summaryLines) {
         [Console]::Out.WriteLine($summaryLine)
@@ -1662,8 +2634,16 @@ function Invoke-Install {
         Stop-WithMessage ".NET 10 SDK is required.  Install it from https://dotnet.microsoft.com/download/dotnet/10.0 and re-run this script.  The installer does not download prerequisites."
     }
 
+    $repositoryRoot = Initialize-ManagedRepository
+    if ((Test-SignedUpdatesRequired) -or -not [string]::IsNullOrWhiteSpace($Pin)) {
+        Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("fetch", "origin", "--tags") | Out-Null
+        Move-ToVerifiedTarget -RepositoryRoot $repositoryRoot | Out-Null
+    }
+    else {
+        Write-WarnLine "UNVERIFIED INSTALL: signature verification was not requested.  Use -RequireSigned (see docs\satellite-windows.md, Signed updates)."
+    }
+
     $installerConfig = Get-InstallConfiguration
-    $repositoryRoot = Get-RepositoryRoot
     $serviceRecord = Get-ServiceRecord
     if ($null -ne $serviceRecord) {
         Stop-SatelliteService
@@ -1671,6 +2651,9 @@ function Invoke-Install {
 
     Invoke-PipelinePublish -RepositoryRoot $repositoryRoot -AppDirectory $installerConfig.AppDirectory
     $configurationWritten = Write-SatelliteConfiguration -InstallerConfig $installerConfig
+    if (-not $configurationWritten) {
+        Merge-SatelliteConfiguration -AppDirectory $installerConfig.AppDirectory -RepositoryRoot $repositoryRoot | Out-Null
+    }
 
     Set-InitialSecretsAcl -SecretsDirectory $installerConfig.SecretsDirectory
     if ($null -ne $installerConfig.PostgresPassword) {
@@ -1683,6 +2666,7 @@ function Invoke-Install {
     $executablePath = Join-Path $installerConfig.AppDirectory "Viegard.PipelineHost.exe"
     Set-ServiceRegistration -ExecutablePath $executablePath -ServiceAccountConfig $installerConfig.ServiceAccount
     Set-SecretsAcl -SecretsDirectory $installerConfig.SecretsDirectory -PasswordFile $installerConfig.PasswordFile -ServiceAccountConfig $installerConfig.ServiceAccount
+    Set-HostUpgradeStateDirectoryAcl -StateDirectory $installerConfig.StateDirectory -ServiceAccountConfig $installerConfig.ServiceAccount
     Grant-ClientProfileAccess -InstallerConfig $installerConfig
     Start-SatelliteService
     if (-not $configurationWritten) {
@@ -1704,34 +2688,37 @@ function Invoke-Upgrade {
         Stop-WithMessage ".NET 10 SDK is required.  Install it from https://dotnet.microsoft.com/download/dotnet/10.0 and re-run this script.  The installer does not download prerequisites."
     }
 
-    $repositoryRoot = Get-RepositoryRoot
+    $repositoryRoot = Initialize-ManagedRepository
     $dirtyLines = @(Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("status", "--porcelain"))
     if ($dirtyLines.Count -gt 0) {
         Stop-WithMessage "The repository has local changes.  Review them before running upgrade."
     }
 
     $beforeCommit = (@(Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("rev-parse", "HEAD")))[0]
-    Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("fetch", "origin") | Out-Null
+    Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("fetch", "origin", "--tags") | Out-Null
 
-    $upstreamCommit = $null
-    $upstreamOutput = @(Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("rev-parse", "@{u}"))
-    if ($upstreamOutput.Count -gt 0) {
-        $upstreamCommit = $upstreamOutput[0]
-    }
-
-    if (-not [string]::IsNullOrWhiteSpace($upstreamCommit) -and $beforeCommit -ne $upstreamCommit) {
-        Write-InfoLine "Incoming commits:"
-        $incomingLines = @(Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("log", "--oneline", ($beforeCommit + ".." + $upstreamCommit)))
-        foreach ($line in $incomingLines) {
-            [Console]::Out.WriteLine("  " + $line)
-        }
-    }
-
-    Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("pull", "--ff-only") | Out-Null
+    $targetCommit = Move-ToVerifiedTarget -RepositoryRoot $repositoryRoot
     $afterCommit = (@(Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("rev-parse", "HEAD")))[0]
 
-    if ($beforeCommit -eq $afterCommit -and (-not $Force.IsPresent)) {
-        Write-InfoLine "Already up to date at $($afterCommit.Substring(0, 7)); nothing to do.  Use -Force to republish anyway."
+    $effectiveInstallDir = Get-EffectiveInstallDir
+    $appDirectory = Join-Path $effectiveInstallDir "app"
+    $deployedCommit = Get-DeployedCommitMarker -AppDirectory $appDirectory
+    $deployedMatchesClone = (-not [string]::IsNullOrWhiteSpace($deployedCommit)) -and $deployedCommit.Equals($afterCommit, [StringComparison]::OrdinalIgnoreCase)
+    $configurationMerged = Merge-SatelliteConfiguration -AppDirectory $appDirectory -RepositoryRoot $repositoryRoot
+    Update-AutoUpgradeTaskAction -RepositoryRoot $repositoryRoot
+    $stateDirectory = Get-ConfiguredHostUpgradeStateDirectory -InstallRoot $effectiveInstallDir
+
+    if ($deployedMatchesClone -and (-not $Force.IsPresent)) {
+        Set-HostUpgradeStateDirectoryAcl -StateDirectory $stateDirectory
+        if ($configurationMerged) {
+            Write-InfoLine "Configuration defaults were added; restarting the satellite service to apply them."
+            Stop-SatelliteService -AlreadyConfirmed
+            Start-SatelliteService
+            Write-InfoLine "Upgrade complete."
+            return
+        }
+
+        Write-InfoLine ("Already up to date; clone at " + (Get-ShortCommit -Commit $afterCommit) + ", deployed binary at " + (Get-DeployedCommitLabel -Commit $deployedCommit) + "; nothing to do.  Use -Force to republish anyway.")
         return
     }
 
@@ -1739,12 +2726,24 @@ function Invoke-Upgrade {
         Write-InfoLine ("Updated " + $beforeCommit.Substring(0, 7) + ".." + $afterCommit.Substring(0, 7) + ".")
     }
 
+    if ($Force.IsPresent) {
+        Write-InfoLine ("Force requested; clone at " + (Get-ShortCommit -Commit $afterCommit) + ", deployed binary at " + (Get-DeployedCommitLabel -Commit $deployedCommit) + "; republishing.")
+    }
+    elseif ([string]::IsNullOrWhiteSpace($deployedCommit)) {
+        Write-InfoLine ("Clone at " + (Get-ShortCommit -Commit $afterCommit) + ", deployed binary unknown - predates commit tracking; republishing.")
+    }
+    else {
+        Write-InfoLine ("Clone at " + (Get-ShortCommit -Commit $afterCommit) + ", deployed binary at " + (Get-ShortCommit -Commit $deployedCommit) + "; republishing.")
+    }
+
     if (-not (Read-Confirmation -Prompt "Stop, republish, and restart the $script:ServiceName service now?")) {
         Stop-WithMessage "Aborted before upgrade restart."
     }
 
-    $effectiveInstallDir = Get-EffectiveInstallDir
-    $appDirectory = Join-Path $effectiveInstallDir "app"
+    if (-not (Test-Path -LiteralPath (Join-Path $appDirectory "Viegard.PipelineHost.exe") -PathType Leaf)) {
+        Stop-WithMessage ("The resolved install directory does not contain an existing satellite deployment: " + $appDirectory + ".  The service image path may be misregistered.  Re-run install with -InstallDir pointing at the original install directory (for example 'C:\Program Files\Viegard Satellite\" + $script:ClientProfile.Name + "').")
+    }
+
     $serviceAccountConfig = $null
     if ((Test-ParameterProvided -Name "ServiceAccount") -or (Test-ParameterProvided -Name "CustomServiceAccountName") -or (Test-ParameterProvided -Name "CustomServiceAccountPassword")) {
         $serviceAccountConfig = Get-ServiceAccountConfiguration
@@ -1752,9 +2751,11 @@ function Invoke-Upgrade {
 
     Stop-SatelliteService -AlreadyConfirmed
     Invoke-PipelinePublish -RepositoryRoot $repositoryRoot -AppDirectory $appDirectory -PreserveConfiguration $true
+    Merge-SatelliteConfiguration -AppDirectory $appDirectory -RepositoryRoot $repositoryRoot | Out-Null
 
     $executablePath = Join-Path $appDirectory "Viegard.PipelineHost.exe"
     Set-ServiceRegistration -ExecutablePath $executablePath -ServiceAccountConfig $serviceAccountConfig
+    Set-HostUpgradeStateDirectoryAcl -StateDirectory $stateDirectory -ServiceAccountConfig $serviceAccountConfig
     if ($null -ne $serviceAccountConfig) {
         $secretsDirectory = Join-Path $effectiveInstallDir "secrets"
         $passwordFile = Join-Path $secretsDirectory $script:DatabasePasswordSecretName
@@ -1785,6 +2786,10 @@ function Invoke-Upgrade {
 
 function Write-Status {
     $effectiveInstallDir = Get-EffectiveInstallDir
+    $appDirectory = Join-Path $effectiveInstallDir "app"
+    $repositoryRoot = Get-RepositoryRoot
+    $cloneCommit = (@(Get-GitOutput -RepositoryRoot $repositoryRoot -ArgumentList @("rev-parse", "HEAD")))[0]
+    $deployedCommit = Get-DeployedCommitMarker -AppDirectory $appDirectory
     $service = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
     $serviceRecord = Get-ServiceRecord
 
@@ -1807,6 +2812,12 @@ function Write-Status {
     }
 
     Write-InfoLine "Install dir: $effectiveInstallDir"
+    Write-InfoLine ("Clone commit: " + (Get-ShortCommit -Commit $cloneCommit))
+    Write-InfoLine ("Deployed commit: " + (Get-DeployedCommitLabel -Commit $deployedCommit))
+    if ((-not [string]::IsNullOrWhiteSpace($deployedCommit)) -and (-not $deployedCommit.Equals($cloneCommit, [StringComparison]::OrdinalIgnoreCase))) {
+        Write-WarnLine "Clone HEAD and deployed binary differ; run upgrade to republish the service."
+    }
+
     $configuration = Read-ConfigFile -InstallRoot $effectiveInstallDir
     if ($null -eq $configuration) {
         Write-WarnLine "No readable appsettings.Production.json found under the install app directory."
@@ -1817,8 +2828,23 @@ function Write-Status {
         $databasePort = [int]$configuration.Viegard.Database.Port
         $databaseName = [string]$configuration.Viegard.Database.Name
         $databaseSchema = [string]$configuration.Viegard.Database.Schema
+        $upgradeTarget = $null
+        $agentSection = $null
+        if ($null -ne $configuration.Viegard.PSObject.Properties["HostUpgradeAgent"]) {
+            $agentSection = $configuration.Viegard.HostUpgradeAgent
+        }
+
+        if ($null -ne $agentSection -and $null -ne $agentSection.PSObject.Properties["Target"]) {
+            $upgradeTarget = [string]$agentSection.Target
+        }
 
         Write-InfoLine "Instance ID: $configuredInstanceId"
+        if (-not [string]::IsNullOrWhiteSpace($upgradeTarget)) {
+            Write-InfoLine "Admin UI upgrade target: $upgradeTarget"
+        }
+
+        $stateDirectory = Get-ConfiguredHostUpgradeStateDirectory -InstallRoot $effectiveInstallDir
+        Write-InfoLine "Upgrade state directory: $stateDirectory"
         Write-InfoLine "Postgres target: ${databaseHostName}:$databasePort/$databaseName schema $databaseSchema"
         if (Test-TcpConnect -ServerName $databaseHostName -PortNumber $databasePort) {
             Write-InfoLine "Postgres TCP check: reachable."
@@ -1830,6 +2856,200 @@ function Write-Status {
 
     $events = Get-RelevantApplicationEvents -Since (Get-Date).AddDays(-3) -MaxEvents 8
     Write-EventEntries -Events $events
+}
+
+function Get-AutoUpgradeTaskName {
+    return $script:AutoUpgradeTaskNamePrefix + $script:ClientProfile.Name + $script:AutoUpgradeTaskNameSuffix
+}
+
+function Get-AutoUpgradeStartTime {
+    $parsedTime = [datetime]::MinValue
+    $formatProvider = [System.Globalization.CultureInfo]::InvariantCulture
+    $styles = [System.Globalization.DateTimeStyles]::None
+    if (-not [datetime]::TryParseExact($Time, "HH:mm", $formatProvider, $styles, [ref]$parsedTime)) {
+        Stop-WithMessage "Time must use HH:mm 24-hour local format, for example 03:30."
+    }
+
+    return $parsedTime
+}
+
+function ConvertTo-ProcessArgument {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Value
+    )
+
+    return '"' + $Value.Replace('"', '\"') + '"'
+}
+
+function Get-AutoUpgradeTaskArgumentList {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot
+    )
+
+    $scriptPath = Get-SatelliteScriptPath -RepositoryRoot $RepositoryRoot
+    $taskArguments = @(
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        (ConvertTo-ProcessArgument -Value $scriptPath),
+        "upgrade",
+        "-Client",
+        (ConvertTo-ProcessArgument -Value $script:ClientProfile.Name),
+        "-Yes"
+    )
+    if ($RequireSigned.IsPresent) {
+        $taskArguments += "-RequireSigned"
+        if (-not [string]::IsNullOrWhiteSpace($AllowedSignersFile)) {
+            $taskArguments += @("-AllowedSignersFile", (ConvertTo-ProcessArgument -Value $AllowedSignersFile))
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($Pin)) {
+        $taskArguments += @("-Pin", (ConvertTo-ProcessArgument -Value $Pin))
+    }
+
+    return $taskArguments -join " "
+}
+
+function Get-ServiceAccountIdentity {
+    $service = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $script:ServiceName.Replace("'", "''") + "'") -ErrorAction SilentlyContinue
+    $accountName = $null
+    if ($null -ne $service -and -not [string]::IsNullOrWhiteSpace([string]$service.StartName)) {
+        $accountName = [string]$service.StartName
+    }
+    else {
+        $accountName = "NT SERVICE\" + $script:ServiceName
+    }
+
+    if ($accountName.StartsWith(".\", [StringComparison]::Ordinal)) {
+        $accountName = $env:COMPUTERNAME + "\" + $accountName.Substring(2)
+    }
+
+    return $accountName
+}
+
+function Set-AutoUpgradeTaskPermissions {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$TaskName
+    )
+
+    # Task Scheduler's default security descriptor lets only Administrators
+    # and SYSTEM start a task.  The satellite service runs as a non-admin
+    # account and triggers the auto-upgrade task on demand for UI-driven
+    # upgrades, so grant that account read and execute on the task.
+    $accountName = Get-ServiceAccountIdentity
+    $accountSid = $null
+    try {
+        $account = New-Object System.Security.Principal.NTAccount($accountName)
+        $accountSid = ($account.Translate([System.Security.Principal.SecurityIdentifier])).Value
+    }
+    catch {
+        Write-WarnLine ("Could not resolve a SID for service account " + $accountName + ".  UI-driven upgrades will fail with access denied until the service account is granted permission to start scheduled task " + $TaskName + ".")
+        return
+    }
+
+    try {
+        $scheduler = New-Object -ComObject "Schedule.Service"
+        $scheduler.Connect()
+        $task = $scheduler.GetFolder("\").GetTask($TaskName)
+        $sddl = [string]$task.GetSecurityDescriptor(7)
+        if ($sddl -like ("*" + $accountSid + "*")) {
+            return
+        }
+
+        $task.SetSecurityDescriptor(($sddl + "(A;;GRGX;;;" + $accountSid + ")"), 0)
+        Write-InfoLine ("Granted " + $accountName + " permission to read and start scheduled task " + $TaskName + ".")
+    }
+    catch {
+        Write-WarnLine ("Could not grant " + $accountName + " permission to start scheduled task " + $TaskName + ": " + $_.Exception.Message)
+    }
+}
+
+function Update-AutoUpgradeTaskAction {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepositoryRoot
+    )
+
+    $taskName = Get-AutoUpgradeTaskName
+    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($null -eq $task) {
+        return
+    }
+
+    Set-AutoUpgradeTaskPermissions -TaskName $taskName
+
+    $expectedScriptPath = Get-SatelliteScriptPath -RepositoryRoot $RepositoryRoot
+    $needsUpdate = $false
+    foreach ($existingAction in @($task.Actions)) {
+        $argumentText = [string]$existingAction.Arguments
+        if ($argumentText -notlike ("*" + $expectedScriptPath + "*")) {
+            $needsUpdate = $true
+        }
+    }
+
+    if (-not $needsUpdate) {
+        return
+    }
+
+    $argumentList = Get-AutoUpgradeTaskArgumentList -RepositoryRoot $RepositoryRoot
+    $newAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argumentList -WorkingDirectory $RepositoryRoot
+    Set-ScheduledTask -TaskName $taskName -Action $newAction | Out-Null
+    Write-InfoLine ("Repointed scheduled task " + $taskName + " at the managed clone script " + $expectedScriptPath + ".")
+}
+
+function Register-AutoUpgradeTask {
+    if (-not (Test-Administrator)) {
+        Stop-WithMessage "The register-autoupgrade command must run from an elevated PowerShell session."
+    }
+
+    $repositoryRoot = Initialize-ManagedRepository
+    $startTime = Get-AutoUpgradeStartTime
+    $taskName = Get-AutoUpgradeTaskName
+    $argumentList = Get-AutoUpgradeTaskArgumentList -RepositoryRoot $repositoryRoot
+
+    $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argumentList -WorkingDirectory $repositoryRoot
+    if ($Daily.IsPresent) {
+        $trigger = New-ScheduledTaskTrigger -Daily -At $startTime
+        $scheduleText = "daily"
+    }
+    else {
+        $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At $startTime
+        $scheduleText = "weekly on Sunday"
+    }
+
+    Register-ScheduledTask `
+        -TaskName $taskName `
+        -Action $action `
+        -Trigger $trigger `
+        -User "SYSTEM" `
+        -RunLevel Highest `
+        -Description ("Runs Viegard satellite upgrade for " + $script:ClientProfile.Name + " as SYSTEM.") `
+        -Force | Out-Null
+
+    Set-AutoUpgradeTaskPermissions -TaskName $taskName
+    Write-InfoLine ("Registered scheduled task " + $taskName + " to run " + $scheduleText + " at " + $Time + " local time.")
+    Write-InfoLine ("Task action: powershell.exe " + $argumentList)
+}
+
+function Unregister-AutoUpgradeTask {
+    if (-not (Test-Administrator)) {
+        Stop-WithMessage "The unregister-autoupgrade command must run from an elevated PowerShell session."
+    }
+
+    $taskName = Get-AutoUpgradeTaskName
+    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($null -eq $task) {
+        Write-WarnLine "Scheduled task $taskName is not registered."
+        return
+    }
+
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+    Write-InfoLine "Unregistered scheduled task $taskName."
 }
 
 if ([string]::IsNullOrWhiteSpace($Command)) {
@@ -1847,6 +3067,12 @@ elseif ($Command -eq "upgrade") {
 }
 elseif ($Command -eq "status") {
     Write-Status
+}
+elseif ($Command -eq "register-autoupgrade") {
+    Register-AutoUpgradeTask
+}
+elseif ($Command -eq "unregister-autoupgrade") {
+    Unregister-AutoUpgradeTask
 }
 else {
     Write-Usage

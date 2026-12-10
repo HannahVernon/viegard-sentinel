@@ -3,17 +3,24 @@ namespace Viegard.Domain.Decisions;
 /// <summary>Outcome of policy evaluation (Judgment).</summary>
 public enum DecisionOutcome
 {
-    /// <summary>The recommended action is permitted and may be executed.</summary>
-    Permit,
+    /// <summary>The policy engine authorized an action to be executed.</summary>
+    ActionAuthorized = 0,
 
-    /// <summary>No action is permitted.</summary>
-    Deny,
+    /// <summary>The policy engine recorded the decision without authorizing an action.</summary>
+    RecordOnly = 1,
 
     /// <summary>The action requires manual operator approval before execution.</summary>
-    RequireApproval,
+    RequireApproval = 2,
 
     /// <summary>Dry-run: the action is recorded as "would execute" but not performed.</summary>
-    DryRun,
+    DryRun = 3,
+}
+
+/// <summary>Manual operator review outcome for an approval-required decision.</summary>
+public enum DecisionReviewOutcome
+{
+    Approved,
+    Rejected,
 }
 
 /// <summary>The result of one guardrail check during policy evaluation.</summary>
@@ -48,4 +55,30 @@ public sealed record Decision
     public required IReadOnlyList<GuardrailEvaluation> Guardrails { get; init; }
 
     public required DateTimeOffset CreatedAt { get; init; }
+
+    /// <summary>
+    /// The IP the policy engine authorized an automatic action against, set
+    /// only for ActionAuthorized and DryRun outcomes so the dispatcher acts
+    /// on exactly what the engine evaluated rather than re-deriving it.
+    /// </summary>
+    public string? AuthorizedTargetIp { get; init; }
+
+    /// <summary>Engine-recommended action duration for automatic outcomes.</summary>
+    public TimeSpan? RecommendedActionDuration { get; init; }
+
+    public string? ReviewedBy { get; init; }
+
+    public DateTimeOffset? ReviewedAt { get; init; }
+
+    public DecisionReviewOutcome? ReviewOutcome { get; init; }
+
+    /// <summary>
+    /// Set when a later merged decision replaced this provisional one during
+    /// incident coalescing.  A superseded decision is no longer actionable but
+    /// remains listed for audit, badged "Superseded".
+    /// </summary>
+    public DateTimeOffset? SupersededAt { get; init; }
+
+    /// <summary>The merged decision that superseded this one, when applicable.</summary>
+    public Guid? SupersededByDecisionId { get; init; }
 }

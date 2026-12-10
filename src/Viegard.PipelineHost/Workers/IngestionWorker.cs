@@ -1,4 +1,5 @@
 using Viegard.Application.Audit;
+using Viegard.Application.Configuration;
 using Viegard.Application.Queues;
 using Viegard.Application.Sources;
 using Viegard.Application.Stores;
@@ -19,6 +20,7 @@ public sealed class IngestionWorker(
     IEnumerable<IEventNormalizer> normalizers,
     IRawObservationStore rawObservationStore,
     IEventStore eventStore,
+    IngestionFilterSource ingestionFilters,
     IWorkQueue<Guid> eventQueue,
     IAuditLedger auditLedger,
     ILogger<IngestionWorker> logger) : BackgroundService
@@ -37,6 +39,7 @@ public sealed class IngestionWorker(
             sourceList.Count,
             string.Join(", ", sourceList.Select(s => s.SourceId)));
 
+        await ingestionFilters.RefreshAsync(stoppingToken).ConfigureAwait(false);
         var pumps = sourceList.Select(source => PumpSourceAsync(source, stoppingToken)).ToList();
         await Task.WhenAll(pumps).ConfigureAwait(false);
     }
@@ -107,13 +110,26 @@ public sealed class IngestionWorker(
         }
     }
 
-    private async Task IngestAsync(
+    internal async Task IngestAsync(
         IDataSource source,
         IEventNormalizer normalizer,
         ObservedItem item,
         CancellationToken cancellationToken)
     {
-        await rawObservationStore.AddAsync(item.Observation, item.RawPayload, cancellationToken).ConfigureAwait(false);
+        var stored = await rawObservationStore.AddAsync(item.Observation, item.RawPayload, cancellationToken).ConfigureAwait(false);
+        if (!stored)
+        {
+            // Already ingested: an unclean stop between raw storage and the
+            // offset commit makes the source replay data it has already
+            // processed.  The observation, event, and downstream records
+            // exist from the first pass; skip without an error.
+            logger.LogDebug(
+                "Observation {ObservationId} from {SourceId} was already ingested; skipping replayed item.",
+                item.Observation.Id,
+                source.SourceId);
+            return;
+        }
+
         await auditLedger.AppendAsync(new AuditRecord
         {
             Id = ViegardId.New(),
@@ -137,6 +153,15 @@ public sealed class IngestionWorker(
                 Summary = $"Normalization failed: {result.FailureReason}",
                 SourceId = source.SourceId,
             }, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (!ingestionFilters.ShouldEmit(result.Event))
+        {
+            logger.LogDebug(
+                "Event from {SourceId} ({PayloadType}) suppressed by ingestion filter before storage and queueing.",
+                source.SourceId,
+                result.Event.Payload.GetType().Name);
             return;
         }
 

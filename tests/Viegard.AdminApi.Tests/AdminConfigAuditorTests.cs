@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Viegard.AdminApi.Auth;
 using Viegard.Application.Audit;
+using Viegard.Application.Configuration;
 using Viegard.Application.Retention;
 using Viegard.Application.Stores;
 using Viegard.Domain;
@@ -16,8 +17,8 @@ public sealed class AdminConfigAuditorTests
     {
         var ledger = new RecordingAuditLedger();
         var auditor = new AdminConfigAuditor(ledger, new SilentLogger<AdminConfigAuditor>());
-        var before = Signature("before");
-        var after = before with { Pattern = "after", Version = before.Version + 1 };
+        var before = Signature("before", ["term-a"]);
+        var after = before with { Pattern = "after", AdditionalPatterns = ["term-b"], Version = before.Version + 1 };
 
         await auditor.RecordSignatureWriteAsync("updated", "hannah", before, after);
 
@@ -27,6 +28,10 @@ public sealed class AdminConfigAuditorTests
         Assert.Contains("updated", record.Summary, StringComparison.Ordinal);
         Assert.Contains("before", record.DetailJson, StringComparison.Ordinal);
         Assert.Contains("after", record.DetailJson, StringComparison.Ordinal);
+        Assert.Contains("term-a", record.DetailJson, StringComparison.Ordinal);
+        Assert.Contains("term-b", record.DetailJson, StringComparison.Ordinal);
+        Assert.Contains("beforeTerms", record.DetailJson, StringComparison.Ordinal);
+        Assert.Contains("afterTerms", record.DetailJson, StringComparison.Ordinal);
         Assert.Contains("\"username\":\"hannah\"", record.DetailJson, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -80,7 +85,61 @@ public sealed class AdminConfigAuditorTests
         Assert.DoesNotContain("password", record.DetailJson, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static CustomSignature Signature(string pattern) => new()
+    [Fact]
+    public async Task Host_upgrade_request_audit_record_contains_only_target_and_command_id_in_detail()
+    {
+        var ledger = new RecordingAuditLedger();
+        var auditor = new AdminConfigAuditor(ledger, new SilentLogger<AdminConfigAuditor>());
+        var commandId = ViegardId.New();
+
+        await auditor.RecordHostUpgradeRequestedAsync("hannah", "vm", commandId);
+
+        var record = Assert.Single(ledger.Records);
+        Assert.Equal(PipelineStage.Admin, record.Stage);
+        Assert.Contains("HostUpgradeRequested", record.Summary, StringComparison.Ordinal);
+        Assert.Contains("hannah", record.Summary, StringComparison.Ordinal);
+        Assert.Contains("\"target\":\"vm\"", record.DetailJson, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(commandId.ToString(), record.DetailJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("hannah", record.DetailJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("parameter", record.DetailJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Router_write_audit_record_contains_before_after_without_password_material()
+    {
+        var ledger = new RecordingAuditLedger();
+        var auditor = new AdminConfigAuditor(ledger, new SilentLogger<AdminConfigAuditor>());
+        var before = Router("router-a") with { Enabled = true, RowVersion = 1 };
+        var after = before with { Enabled = false, RowVersion = 2 };
+
+        await auditor.RecordRouterWriteAsync("RouterDisabled", "hannah", before, after);
+
+        var record = Assert.Single(ledger.Records);
+        Assert.Equal(PipelineStage.Admin, record.Stage);
+        Assert.Contains("RouterDisabled", record.Summary, StringComparison.Ordinal);
+        Assert.Contains("router-a", record.DetailJson, StringComparison.Ordinal);
+        Assert.Contains("\"enabled\":true", record.DetailJson, StringComparison.Ordinal);
+        Assert.Contains("\"enabled\":false", record.DetailJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("password", record.DetailJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("cipher", record.DetailJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Router_probe_audit_record_contains_action_outcome_without_password_material()
+    {
+        var ledger = new RecordingAuditLedger();
+        var auditor = new AdminConfigAuditor(ledger, new SilentLogger<AdminConfigAuditor>());
+
+        await auditor.RecordRouterProbeAsync("router-probe", "hannah", "router-a", "Router test succeeded.");
+
+        var record = Assert.Single(ledger.Records);
+        Assert.Contains("router-probe", record.Summary, StringComparison.Ordinal);
+        Assert.Contains("router-a", record.DetailJson, StringComparison.Ordinal);
+        Assert.Contains("Router test succeeded", record.DetailJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("password", record.DetailJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static CustomSignature Signature(string pattern, IReadOnlyList<string>? additionalPatterns = null) => new()
     {
         Id = ViegardId.New(),
         Name = "audit-test",
@@ -88,6 +147,7 @@ public sealed class AdminConfigAuditorTests
         Target = CustomSignatureTarget.HttpUri,
         MatchType = CustomSignatureMatchType.Contains,
         Pattern = pattern,
+        AdditionalPatterns = additionalPatterns ?? [],
         Category = "test",
         Severity = 3,
         EvidenceWeight = 1.0,
@@ -95,6 +155,21 @@ public sealed class AdminConfigAuditorTests
         UpdatedAt = DateTimeOffset.UtcNow,
         UpdatedBy = "hannah",
         Version = 1,
+    };
+
+    private static MikroTikRouter Router(string name) => new()
+    {
+        Id = ViegardId.New(),
+        Name = name,
+        BaseUrl = $"http://{name}.example.com",
+        TransportMode = MikroTikRouterTransportMode.PlainHttp,
+        PinnedCertificateSha256 = null,
+        Username = "viegard",
+        Enabled = true,
+        CreatedAt = DateTimeOffset.UtcNow,
+        UpdatedAt = DateTimeOffset.UtcNow,
+        UpdatedBy = "hannah",
+        RowVersion = 1,
     };
 
     private sealed class RecordingAuditLedger : IAuditLedger

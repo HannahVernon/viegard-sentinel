@@ -101,6 +101,10 @@ public sealed class IncidentRow
     public string EvidenceJson { get; set; } = "[]";
 
     public int State { get; set; }
+
+    public DateTimeOffset? CoalesceUntil { get; set; }
+
+    public int DecidedEventCount { get; set; }
 }
 
 public sealed class ClassificationRow
@@ -147,6 +151,20 @@ public sealed class DecisionRow
     public string GuardrailsJson { get; set; } = "[]";
 
     public DateTimeOffset CreatedAt { get; set; }
+
+    public string? AuthorizedTargetIp { get; set; }
+
+    public TimeSpan? RecommendedActionDuration { get; set; }
+
+    public string? ReviewedBy { get; set; }
+
+    public DateTimeOffset? ReviewedAt { get; set; }
+
+    public int? ReviewOutcome { get; set; }
+
+    public DateTimeOffset? SupersededAt { get; set; }
+
+    public Guid? SupersededByDecisionId { get; set; }
 }
 
 public sealed class ActionRecordRow
@@ -168,9 +186,26 @@ public sealed class ActionRecordRow
 
     public string? RollbackJson { get; set; }
 
+    public string? ResultsJson { get; set; }
+
     public DateTimeOffset RequestedAt { get; set; }
 
     public DateTimeOffset? CompletedAt { get; set; }
+}
+
+public sealed class ActiveBanRow
+{
+    public Guid Id { get; set; }
+
+    public string Ip { get; set; } = string.Empty;
+
+    public DateTimeOffset ExpiresAt { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public Guid DecisionId { get; set; }
+
+    public Guid ActionId { get; set; }
 }
 
 public sealed class AuditRecordRow
@@ -237,6 +272,25 @@ public sealed class QueueTelemetryRow
     public DateTimeOffset CapturedAt { get; set; }
 }
 
+public sealed class InstanceRegistrationRow
+{
+    public string InstanceId { get; set; } = string.Empty;
+
+    public string Version { get; set; } = string.Empty;
+
+    public string? CommitSha { get; set; }
+
+    public string Roles { get; set; } = string.Empty;
+
+    public string? UpgradeTarget { get; set; }
+
+    public string HostName { get; set; } = string.Empty;
+
+    public DateTimeOffset StartedAt { get; set; }
+
+    public DateTimeOffset ReportedAt { get; set; }
+}
+
 public sealed class SourceOffsetRow
 {
     public string SourceId { get; set; } = string.Empty;
@@ -260,6 +314,8 @@ public sealed class CustomSignatureRow
 
     public string Pattern { get; set; } = string.Empty;
 
+    public string? AdditionalPatternsJson { get; set; }
+
     public string Category { get; set; } = string.Empty;
 
     public int Severity { get; set; }
@@ -273,6 +329,38 @@ public sealed class CustomSignatureRow
     public string UpdatedBy { get; set; } = string.Empty;
 
     public int Version { get; set; }
+}
+
+public sealed class HostUpgradeCommandRow
+{
+    public Guid Id { get; set; }
+
+    public string Target { get; set; } = string.Empty;
+
+    public int Status { get; set; }
+
+    public DateTimeOffset RequestedAt { get; set; }
+
+    public string RequestedBy { get; set; } = string.Empty;
+
+    public DateTimeOffset? StartedAt { get; set; }
+
+    public DateTimeOffset? FinishedAt { get; set; }
+
+    public string? Detail { get; set; }
+}
+
+public sealed class IngestionFilterRow
+{
+    public string SourceType { get; set; } = string.Empty;
+
+    public string EventKind { get; set; } = string.Empty;
+
+    public bool Suppressed { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
 }
 
 public sealed class RetentionSettingsRow
@@ -297,6 +385,8 @@ public sealed class RetentionSettingsRow
 
     public int? ExpiredAdminSessionsDays { get; set; }
 
+    public int? LocalModelAdvisorConsultsDays { get; set; }
+
     public int Version { get; set; }
 
     public DateTimeOffset? SeededAt { get; set; }
@@ -308,6 +398,481 @@ public sealed class RetentionSettingsRow
     public DateTimeOffset? LastCycleAt { get; set; }
 
     public string? LastCycleCountsJson { get; set; }
+}
+
+public sealed class JetPackFeedSettingsRow
+{
+    public int Id { get; set; }
+
+    public string FeedUrl { get; set; } = string.Empty;
+
+    public TimeSpan FetchInterval { get; set; }
+
+    public bool Enabled { get; set; }
+
+    public string AddressListName { get; set; } = string.Empty;
+
+    public int Version { get; set; }
+
+    public DateTimeOffset? SeededAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class JetPackDesiredAddressRow
+{
+    public string Address { get; set; } = string.Empty;
+
+    public DateTimeOffset FirstSeenAt { get; set; }
+
+    public DateTimeOffset LastSeenAt { get; set; }
+}
+
+public sealed class DohBlocklistSettingsRow
+{
+    public int Id { get; set; }
+
+    public bool Enabled { get; set; }
+
+    public string PrimaryFeedUrl { get; set; } = string.Empty;
+
+    public string SecondaryFeedUrl { get; set; } = string.Empty;
+
+    public string AddressListName { get; set; } = string.Empty;
+
+    public int FetchIntervalSeconds { get; set; }
+
+    public bool ProbeEnabled { get; set; }
+
+    public string ProbeCanaryFqdn { get; set; } = string.Empty;
+
+    public string ProbeExpectedToken { get; set; } = string.Empty;
+
+    public string ProbeEndpointPath { get; set; } = string.Empty;
+
+    public int ProbeTimeoutSeconds { get; set; }
+
+    public int ProbeConcurrency { get; set; }
+
+    public int ProbeIntervalSeconds { get; set; }
+
+    public bool ApplyToRouters { get; set; }
+
+    public int RowVersion { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class DohDesiredAddressRow
+{
+    public string Address { get; set; } = string.Empty;
+
+    public DateTimeOffset FirstSeenAt { get; set; }
+
+    public DateTimeOffset LastSeenAt { get; set; }
+}
+
+public sealed class DohProbeResultRow
+{
+    public string Address { get; set; } = string.Empty;
+
+    public int Status { get; set; }
+
+    public int? HttpStatus { get; set; }
+
+    public bool TokenMatched { get; set; }
+
+    public int ConsecutiveFailures { get; set; }
+
+    public DateTimeOffset FirstSeenAt { get; set; }
+
+    public DateTimeOffset LastProbedAt { get; set; }
+
+    public DateTimeOffset? LastConfirmedAt { get; set; }
+}
+
+public sealed class DohReconciliationProposalRow
+{
+    public int Id { get; set; }
+
+    public DateTimeOffset GeneratedAt { get; set; }
+
+    public string DetailJson { get; set; } = string.Empty;
+}
+
+public sealed class DohProbeSummaryRow
+{
+    public int Id { get; set; }
+
+    public DateTimeOffset GeneratedAt { get; set; }
+
+    public string DetailJson { get; set; } = string.Empty;
+}
+
+public sealed class LocalModelAdvisorSettingsRow
+{
+    public int Id { get; set; }
+
+    public bool Enabled { get; set; }
+
+    public string Endpoint { get; set; } = string.Empty;
+
+    public string Model { get; set; } = string.Empty;
+
+    public double Temperature { get; set; }
+
+    public int TimeoutMs { get; set; }
+
+    public string KeepAlive { get; set; } = string.Empty;
+
+    public double InvokeConfidenceMin { get; set; }
+
+    public double InvokeConfidenceMax { get; set; }
+
+    public int MaxSeverityDelta { get; set; }
+
+    public double MaxConfidenceDelta { get; set; }
+
+    public bool ResponseCacheEnabled { get; set; }
+
+    public int ResponseCacheTtlHours { get; set; }
+
+    public bool EnsembleEnabled { get; set; }
+
+    public string SecondModelEndpoint { get; set; } = string.Empty;
+
+    public string SecondModel { get; set; } = string.Empty;
+
+    public int InjectionAction { get; set; }
+
+    public bool DeEscalationEnabled { get; set; }
+
+    public int MaxDownwardSeverityDelta { get; set; }
+
+    public double MaxDownwardConfidenceDelta { get; set; }
+
+    public double DeEscalationMinModelConfidence { get; set; }
+
+    public int DeEscalationProtectedSeverity { get; set; }
+
+    public int Version { get; set; }
+
+    public DateTimeOffset? SeededAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class LocalModelAdvisorCategoryBandRow
+{
+    public string Category { get; set; } = string.Empty;
+
+    public bool? Enabled { get; set; }
+
+    public double? InvokeConfidenceMin { get; set; }
+
+    public double? InvokeConfidenceMax { get; set; }
+
+    public int? MaxSeverityDelta { get; set; }
+
+    public double? MaxConfidenceDelta { get; set; }
+
+    public bool? DeEscalationEnabled { get; set; }
+
+    public int? MaxDownwardSeverityDelta { get; set; }
+
+    public double? MaxDownwardConfidenceDelta { get; set; }
+
+    public int Version { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class LocalModelAdvisorInjectionPatternRow
+{
+    public Guid Id { get; set; }
+
+    public string Category { get; set; } = string.Empty;
+
+    public string Pattern { get; set; } = string.Empty;
+
+    public string? Description { get; set; }
+
+    public bool Enabled { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public string CreatedBy { get; set; } = string.Empty;
+}
+
+public sealed class LocalModelAdvisorPromptTemplateRow
+{
+    public Guid Id { get; set; }
+
+    public string TemplateId { get; set; } = string.Empty;
+
+    public int Revision { get; set; }
+
+    public string SystemInstructions { get; set; } = string.Empty;
+
+    public string ApplicationInstructions { get; set; } = string.Empty;
+
+    public bool IsActive { get; set; }
+
+    public string? Note { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public string CreatedBy { get; set; } = string.Empty;
+}
+
+public sealed class LocalModelAdvisorResponseCacheRow
+{
+    public Guid Id { get; set; }
+
+    public string CacheKey { get; set; } = string.Empty;
+
+    public string ModelId { get; set; } = string.Empty;
+
+    public string TemplateVersion { get; set; } = string.Empty;
+
+    public int Severity { get; set; }
+
+    public double Confidence { get; set; }
+
+    public string ReasonsJson { get; set; } = "[]";
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset ExpiresAt { get; set; }
+}
+
+public sealed class LocalModelAdvisorConsultRow
+{
+    public Guid Id { get; set; }
+
+    public Guid ClassificationId { get; set; }
+
+    public Guid IncidentId { get; set; }
+
+    public string Category { get; set; } = string.Empty;
+
+    public int Outcome { get; set; }
+
+    public int BaseSeverity { get; set; }
+
+    public int FinalSeverity { get; set; }
+
+    public double BaseConfidence { get; set; }
+
+    public double FinalConfidence { get; set; }
+
+    public int? LatencyMs { get; set; }
+
+    public string? FailureKind { get; set; }
+
+    public string? ModelId { get; set; }
+
+    public bool ServedFromCache { get; set; }
+
+    public string? EnsembleDetailJson { get; set; }
+
+    public bool InjectionDetected { get; set; }
+
+    public string InjectionCategoriesJson { get; set; } = "[]";
+
+    public bool AdvisorSkippedForInjection { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class PolicyThresholdSettingsRow
+{
+    public int Id { get; set; }
+
+    public double ReviewConfidence { get; set; }
+
+    public double ActionConfidence { get; set; }
+
+    public int ActionMinSeverity { get; set; }
+
+    public int RowVersion { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class ClassifierSettingsRow
+{
+    public int Id { get; set; }
+
+    public double ScoreForFullConfidence { get; set; }
+
+    public double SeverityPerScorePoint { get; set; }
+
+    public double BlockRecommendationScore { get; set; }
+
+    public int RepeatConfidenceMinEvents { get; set; }
+
+    public double RepeatConfidenceCoefficient { get; set; }
+
+    public double RepeatConfidenceBonusCap { get; set; }
+
+    public int RowVersion { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class BurstDetectionSettingsRow
+{
+    public int Id { get; set; }
+
+    public bool GlobalEnabled { get; set; }
+
+    public bool AuthFailureEnabled { get; set; }
+
+    public int AuthFailureThreshold { get; set; }
+
+    public int AuthFailureWindowSeconds { get; set; }
+
+    public int AuthFailureCooldownSeconds { get; set; }
+
+    public bool AuthFailureActionEligible { get; set; }
+
+    public int RowVersion { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class IncidentCoalescingSettingsRow
+{
+    public int Id { get; set; }
+
+    public bool Enabled { get; set; }
+
+    public int SettleWindowSeconds { get; set; }
+
+    public int MaxCoalesceWindowSeconds { get; set; }
+
+    public int RowVersion { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class SessionSecuritySettingsRow
+{
+    public int Id { get; set; }
+
+    public int StepUpValiditySeconds { get; set; }
+
+    public int ResumeStashTtlSeconds { get; set; }
+
+    public int RowVersion { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class BurstWindowRow
+{
+    public long Id { get; set; }
+
+    public string SignalId { get; set; } = string.Empty;
+
+    public string SourceKey { get; set; } = string.Empty;
+
+    public Guid EventId { get; set; }
+
+    public DateTimeOffset OccurredAt { get; set; }
+}
+
+public sealed class BurstCooldownRow
+{
+    public string SignalId { get; set; } = string.Empty;
+
+    public string SourceKey { get; set; } = string.Empty;
+
+    public DateTimeOffset LastFiredAt { get; set; }
+}
+
+public sealed class PolicyPostureSettingsRow
+{
+    public int Id { get; set; }
+
+    public bool DryRun { get; set; }
+
+    public bool ManualApprovalMode { get; set; }
+
+    public bool EmergencyStop { get; set; }
+
+    public int RowVersion { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+}
+
+public sealed class AdminErrorRow
+{
+    public Guid Id { get; set; }
+
+    public DateTimeOffset OccurredAt { get; set; }
+
+    public string RequestId { get; set; } = string.Empty;
+
+    public string Path { get; set; } = string.Empty;
+
+    public string Method { get; set; } = string.Empty;
+
+    public string? Username { get; set; }
+
+    public string ExceptionType { get; set; } = string.Empty;
+
+    public string Message { get; set; } = string.Empty;
+
+    public string StackTrace { get; set; } = string.Empty;
+}
+
+public sealed class MikroTikRouterRow
+{
+    public Guid Id { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public string BaseUrl { get; set; } = string.Empty;
+
+    public string TransportMode { get; set; } = string.Empty;
+
+    public string? PinnedCertificateSha256 { get; set; }
+
+    public string Username { get; set; } = string.Empty;
+
+    public string PasswordCiphertext { get; set; } = string.Empty;
+
+    public bool Enabled { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public string UpdatedBy { get; set; } = string.Empty;
+
+    public int RowVersion { get; set; }
 }
 
 public sealed class QueueMessageRow
@@ -349,6 +914,8 @@ public sealed class AdminUserRow
     public DateTimeOffset PasswordChangedAt { get; set; }
 
     public int FailedLoginCount { get; set; }
+
+    public int SecondFactorFailedCount { get; set; }
 
     public DateTimeOffset? LockedUntil { get; set; }
 
@@ -416,7 +983,32 @@ public sealed class AdminUserPreferencesRow
 
     public int StatusRefreshSeconds { get; set; } = 30;
 
+    public string DecisionsView { get; set; } = string.Empty;
+
     public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public sealed class AppPasswordRow
+{
+    public Guid Id { get; set; }
+
+    public Guid UserId { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public string LookupKey { get; set; } = string.Empty;
+
+    public string SecretHash { get; set; } = string.Empty;
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset? ExpiresAt { get; set; }
+
+    public DateTimeOffset? LastUsedAt { get; set; }
+
+    public DateTimeOffset? RevokedAt { get; set; }
+
+    public string AllowedSourceNetworks { get; set; } = string.Empty;
 }
 
 public sealed class AdminSessionRow

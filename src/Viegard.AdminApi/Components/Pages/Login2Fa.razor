@@ -1,9 +1,10 @@
-﻿@page "/login/2fa"
+@page "/login/2fa"
 @attribute [AllowAnonymous]
 @inject IHttpContextAccessor HttpContextAccessor
 @inject PendingTwoFactorCookie PendingCookie
 @inject IAdminUserStore Users
 @inject TotpService Totp
+@inject TotpSetupCookie SetupCookie
 
 <PageTitle>Second factor</PageTitle>
 
@@ -13,14 +14,7 @@
         <h1>Second factor</h1>
     </div>
 
-    @if (!string.IsNullOrWhiteSpace(Error))
-    {
-        <p class="message error">@Error</p>
-    }
-    @if (!string.IsNullOrWhiteSpace(Status))
-    {
-        <p class="message">@Status</p>
-    }
+    <FlashBanner />
 
     @if (_user is null)
     {
@@ -52,7 +46,6 @@
         <pre class="secret-block">@_otpUri</pre>
         <form method="post" action="/auth/totp">
             <AntiforgeryToken />
-            <input type="hidden" name="setupSecret" value="@_setupSecret" />
             <label>
                 Verification code
                 <input name="code" inputmode="numeric" autocomplete="one-time-code" required />
@@ -106,12 +99,6 @@
     private string _otpUri = string.Empty;
     private bool _hasWebAuthnCredentials;
 
-    [SupplyParameterFromQuery(Name = "error")]
-    public string? Error { get; set; }
-
-    [SupplyParameterFromQuery(Name = "status")]
-    public string? Status { get; set; }
-
     protected override async Task OnInitializedAsync()
     {
         var context = HttpContextAccessor.HttpContext;
@@ -123,7 +110,7 @@
         _user = await Users.GetByIdAsync(userId, context.RequestAborted).ConfigureAwait(false);
         if (_user is not null && !_user.TotpEnrolled && !_user.MustChangePassword)
         {
-            _setupSecret = Totp.GenerateSecret();
+            _setupSecret = SetupCookie.GetOrCreate(context, _user.Id, Totp.GenerateSecret);
             _otpUri = Totp.BuildOtpAuthUri(_user.Username, _setupSecret);
         }
 

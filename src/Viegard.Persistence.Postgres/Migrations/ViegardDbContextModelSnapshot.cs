@@ -84,6 +84,10 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("requested_at");
 
+                    b.Property<string>("ResultsJson")
+                        .HasColumnType("text")
+                        .HasColumnName("results_json");
+
                     b.Property<string>("RollbackJson")
                         .HasColumnType("jsonb")
                         .HasColumnName("rollback_json");
@@ -101,6 +105,100 @@ namespace Viegard.Persistence.Postgres.Migrations
                     b.HasIndex("RequestedAt");
 
                     b.ToTable("actions", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.ActiveBanRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("action_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("DecisionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("decision_id");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("Ip")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("ip");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Ip")
+                        .IsUnique();
+
+                    b.ToTable("active_bans", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.AdminErrorRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("ExceptionType")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("exception_type");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("message");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("method");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at");
+
+                    b.Property<string>("Path")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("path");
+
+                    b.Property<string>("RequestId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("request_id");
+
+                    b.Property<string>("StackTrace")
+                        .IsRequired()
+                        .HasMaxLength(8000)
+                        .HasColumnType("character varying(8000)")
+                        .HasColumnName("stack_trace");
+
+                    b.Property<string>("Username")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("username");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAt")
+                        .IsDescending();
+
+                    b.ToTable("admin_errors", (string)null);
                 });
 
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.AdminRecoveryCodeRow", b =>
@@ -227,6 +325,12 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("user_id");
 
+                    b.Property<string>("DecisionsView")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("decisions_view");
+
                     b.Property<int>("PageSize")
                         .HasColumnType("integer")
                         .HasColumnName("page_size");
@@ -280,6 +384,10 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("password_hash");
+
+                    b.Property<int>("SecondFactorFailedCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("second_factor_failed_count");
 
                     b.Property<bool>("TotpEnrolled")
                         .HasColumnType("boolean")
@@ -354,6 +462,67 @@ namespace Viegard.Persistence.Postgres.Migrations
                     b.ToTable("admin_webauthn_credentials", (string)null);
                 });
 
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.AppPasswordRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AllowedSourceNetworks")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)")
+                        .HasColumnName("allowed_source_networks");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<DateTimeOffset?>("LastUsedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_used_at");
+
+                    b.Property<string>("LookupKey")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("lookup_key");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("name");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<string>("SecretHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("secret_hash");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LookupKey")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("app_passwords", (string)null);
+                });
+
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.AuditRecordRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -408,7 +577,119 @@ namespace Viegard.Persistence.Postgres.Migrations
 
                     b.HasIndex("Timestamp");
 
+                    b.HasIndex("Stage", "Id")
+                        .IsDescending(false, true);
+
                     b.ToTable("audit_records", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.BurstCooldownRow", b =>
+                {
+                    b.Property<string>("SignalId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("signal_id");
+
+                    b.Property<string>("SourceKey")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("source_key");
+
+                    b.Property<DateTimeOffset>("LastFiredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_fired_at");
+
+                    b.HasKey("SignalId", "SourceKey");
+
+                    b.ToTable("burst_cooldowns", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.BurstDetectionSettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("AuthFailureActionEligible")
+                        .HasColumnType("boolean")
+                        .HasColumnName("auth_failure_action_eligible");
+
+                    b.Property<int>("AuthFailureCooldownSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("auth_failure_cooldown_seconds");
+
+                    b.Property<bool>("AuthFailureEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("auth_failure_enabled");
+
+                    b.Property<int>("AuthFailureThreshold")
+                        .HasColumnType("integer")
+                        .HasColumnName("auth_failure_threshold");
+
+                    b.Property<int>("AuthFailureWindowSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("auth_failure_window_seconds");
+
+                    b.Property<bool>("GlobalEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("global_enabled");
+
+                    b.Property<int>("RowVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_version");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("burst_detection_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_burst_detection_settings_fixed_id", "id = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.BurstWindowRow", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at");
+
+                    b.Property<string>("SignalId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("signal_id");
+
+                    b.Property<string>("SourceKey")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("source_key");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SignalId", "SourceKey", "OccurredAt");
+
+                    b.ToTable("burst_windows", (string)null);
                 });
 
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.ClassificationRow", b =>
@@ -501,6 +782,58 @@ namespace Viegard.Persistence.Postgres.Migrations
                     b.ToTable("classifiers", (string)null);
                 });
 
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.ClassifierSettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<double>("BlockRecommendationScore")
+                        .HasColumnType("double precision")
+                        .HasColumnName("block_recommendation_score");
+
+                    b.Property<double>("RepeatConfidenceBonusCap")
+                        .HasColumnType("double precision")
+                        .HasColumnName("repeat_confidence_bonus_cap");
+
+                    b.Property<double>("RepeatConfidenceCoefficient")
+                        .HasColumnType("double precision")
+                        .HasColumnName("repeat_confidence_coefficient");
+
+                    b.Property<int>("RepeatConfidenceMinEvents")
+                        .HasColumnType("integer")
+                        .HasColumnName("repeat_confidence_min_events");
+
+                    b.Property<int>("RowVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_version");
+
+                    b.Property<double>("ScoreForFullConfidence")
+                        .HasColumnType("double precision")
+                        .HasColumnName("score_for_full_confidence");
+
+                    b.Property<double>("SeverityPerScorePoint")
+                        .HasColumnType("double precision")
+                        .HasColumnName("severity_per_score_point");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("classifier_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_classifier_settings_fixed_id", "id = 1");
+                        });
+                });
+
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.CorrectionRow", b =>
                 {
                     b.Property<Guid>("Id")
@@ -543,6 +876,10 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasColumnName("id");
+
+                    b.Property<string>("AdditionalPatternsJson")
+                        .HasColumnType("text")
+                        .HasColumnName("additional_patterns_json");
 
                     b.Property<string>("Category")
                         .IsRequired()
@@ -615,6 +952,10 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<string>("AuthorizedTargetIp")
+                        .HasColumnType("text")
+                        .HasColumnName("authorized_target_ip");
+
                     b.Property<Guid>("ClassificationId")
                         .HasColumnType("uuid")
                         .HasColumnName("classification_id");
@@ -641,6 +982,30 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("text")
                         .HasColumnName("rationale");
 
+                    b.Property<TimeSpan?>("RecommendedActionDuration")
+                        .HasColumnType("interval")
+                        .HasColumnName("recommended_action_duration");
+
+                    b.Property<int?>("ReviewOutcome")
+                        .HasColumnType("integer")
+                        .HasColumnName("review_outcome");
+
+                    b.Property<DateTimeOffset?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<string>("ReviewedBy")
+                        .HasColumnType("text")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<DateTimeOffset?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("superseded_at");
+
+                    b.Property<Guid?>("SupersededByDecisionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("superseded_by_decision_id");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ClassificationId");
@@ -649,7 +1014,296 @@ namespace Viegard.Persistence.Postgres.Migrations
 
                     b.HasIndex("PolicyId");
 
+                    b.HasIndex("Outcome", "Id")
+                        .IsDescending(false, true);
+
                     b.ToTable("decisions", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.DohBlocklistSettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AddressListName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("address_list_name");
+
+                    b.Property<bool>("ApplyToRouters")
+                        .HasColumnType("boolean")
+                        .HasColumnName("apply_to_routers");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<int>("FetchIntervalSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("fetch_interval_seconds");
+
+                    b.Property<string>("PrimaryFeedUrl")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)")
+                        .HasColumnName("primary_feed_url");
+
+                    b.Property<string>("ProbeCanaryFqdn")
+                        .IsRequired()
+                        .HasMaxLength(253)
+                        .HasColumnType("character varying(253)")
+                        .HasColumnName("probe_canary_fqdn");
+
+                    b.Property<int>("ProbeConcurrency")
+                        .HasColumnType("integer")
+                        .HasColumnName("probe_concurrency");
+
+                    b.Property<bool>("ProbeEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("probe_enabled");
+
+                    b.Property<string>("ProbeEndpointPath")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("probe_endpoint_path");
+
+                    b.Property<string>("ProbeExpectedToken")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("probe_expected_token");
+
+                    b.Property<int>("ProbeIntervalSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("probe_interval_seconds");
+
+                    b.Property<int>("ProbeTimeoutSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("probe_timeout_seconds");
+
+                    b.Property<int>("RowVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_version");
+
+                    b.Property<string>("SecondaryFeedUrl")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)")
+                        .HasColumnName("secondary_feed_url");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("doh_blocklist_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_doh_blocklist_settings_fixed_id", "id = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.DohDesiredAddressRow", b =>
+                {
+                    b.Property<string>("Address")
+                        .HasColumnType("text")
+                        .HasColumnName("address");
+
+                    b.Property<DateTimeOffset>("FirstSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("first_seen_at");
+
+                    b.Property<DateTimeOffset>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_seen_at");
+
+                    b.HasKey("Address");
+
+                    b.ToTable("doh_desired_addresses", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.DohProbeResultRow", b =>
+                {
+                    b.Property<string>("Address")
+                        .HasColumnType("text")
+                        .HasColumnName("address");
+
+                    b.Property<int>("ConsecutiveFailures")
+                        .HasColumnType("integer")
+                        .HasColumnName("consecutive_failures");
+
+                    b.Property<DateTimeOffset>("FirstSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("first_seen_at");
+
+                    b.Property<int?>("HttpStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("http_status");
+
+                    b.Property<DateTimeOffset?>("LastConfirmedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_confirmed_at");
+
+                    b.Property<DateTimeOffset>("LastProbedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_probed_at");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<bool>("TokenMatched")
+                        .HasColumnType("boolean")
+                        .HasColumnName("token_matched");
+
+                    b.HasKey("Address");
+
+                    b.ToTable("doh_probe_results", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.DohProbeSummaryRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<string>("DetailJson")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("detail_json");
+
+                    b.Property<DateTimeOffset>("GeneratedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("generated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("doh_probe_summary", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_doh_probe_summary_fixed_id", "id = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.DohReconciliationProposalRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<string>("DetailJson")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("detail_json");
+
+                    b.Property<DateTimeOffset>("GeneratedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("generated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("doh_reconciliation_proposal", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_doh_reconciliation_proposal_fixed_id", "id = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.HostUpgradeCommandRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Detail")
+                        .HasColumnType("text")
+                        .HasColumnName("detail");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("finished_at");
+
+                    b.Property<DateTimeOffset>("RequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("requested_at");
+
+                    b.Property<string>("RequestedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("requested_by");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<string>("Target")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("target");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Target")
+                        .IsUnique()
+                        .HasFilter("status IN (0, 1)");
+
+                    b.HasIndex("Target", "FinishedAt");
+
+                    b.HasIndex("Target", "Status", "RequestedAt");
+
+                    b.ToTable("host_upgrade_commands", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.IncidentCoalescingSettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<int>("MaxCoalesceWindowSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_coalesce_window_seconds");
+
+                    b.Property<int>("RowVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_version");
+
+                    b.Property<int>("SettleWindowSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("settle_window_seconds");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("incident_coalescing_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_incident_coalescing_settings_fixed_id", "id = 1");
+                        });
                 });
 
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.IncidentRow", b =>
@@ -659,10 +1313,18 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<DateTimeOffset?>("CoalesceUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("coalesce_until");
+
                     b.Property<string>("CorrelationKey")
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("correlation_key");
+
+                    b.Property<int>("DecidedEventCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("decided_event_count");
 
                     b.Property<string>("EventIdsJson")
                         .IsRequired()
@@ -690,9 +1352,658 @@ namespace Viegard.Persistence.Postgres.Migrations
 
                     b.HasIndex("CorrelationKey", "State");
 
+                    b.HasIndex("State", "Id")
+                        .IsDescending(false, true);
+
                     b.HasIndex("WindowStart", "State");
 
                     b.ToTable("incidents", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.IngestionFilterRow", b =>
+                {
+                    b.Property<string>("SourceType")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("source_type");
+
+                    b.Property<string>("EventKind")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("event_kind");
+
+                    b.Property<bool>("Suppressed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("suppressed");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("SourceType", "EventKind");
+
+                    b.ToTable("ingestion_filters", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.InstanceRegistrationRow", b =>
+                {
+                    b.Property<string>("InstanceId")
+                        .HasColumnType("text")
+                        .HasColumnName("instance_id");
+
+                    b.Property<string>("CommitSha")
+                        .HasColumnType("text")
+                        .HasColumnName("commit_sha");
+
+                    b.Property<string>("HostName")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("host_name");
+
+                    b.Property<DateTimeOffset>("ReportedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reported_at");
+
+                    b.Property<string>("Roles")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("roles");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at");
+
+                    b.Property<string>("UpgradeTarget")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("upgrade_target");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("version");
+
+                    b.HasKey("InstanceId");
+
+                    b.ToTable("instance_registry", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.JetPackDesiredAddressRow", b =>
+                {
+                    b.Property<string>("Address")
+                        .HasColumnType("text")
+                        .HasColumnName("address");
+
+                    b.Property<DateTimeOffset>("FirstSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("first_seen_at");
+
+                    b.Property<DateTimeOffset>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_seen_at");
+
+                    b.HasKey("Address");
+
+                    b.ToTable("jetpack_desired_addresses", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.JetPackFeedSettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AddressListName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("address_list_name");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<string>("FeedUrl")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)")
+                        .HasColumnName("feed_url");
+
+                    b.Property<TimeSpan>("FetchInterval")
+                        .HasColumnType("interval")
+                        .HasColumnName("fetch_interval");
+
+                    b.Property<DateTimeOffset?>("SeededAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("seeded_at");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("jetpack_feed_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_jetpack_feed_settings_fixed_id", "id = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.LocalModelAdvisorCategoryBandRow", b =>
+                {
+                    b.Property<string>("Category")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("category");
+
+                    b.Property<bool?>("DeEscalationEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("de_escalation_enabled");
+
+                    b.Property<bool?>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<double?>("InvokeConfidenceMax")
+                        .HasColumnType("double precision")
+                        .HasColumnName("invoke_confidence_max");
+
+                    b.Property<double?>("InvokeConfidenceMin")
+                        .HasColumnType("double precision")
+                        .HasColumnName("invoke_confidence_min");
+
+                    b.Property<double?>("MaxConfidenceDelta")
+                        .HasColumnType("double precision")
+                        .HasColumnName("max_confidence_delta");
+
+                    b.Property<double?>("MaxDownwardConfidenceDelta")
+                        .HasColumnType("double precision")
+                        .HasColumnName("max_downward_confidence_delta");
+
+                    b.Property<int?>("MaxDownwardSeverityDelta")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_downward_severity_delta");
+
+                    b.Property<int?>("MaxSeverityDelta")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_severity_delta");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
+
+                    b.HasKey("Category");
+
+                    b.ToTable("local_model_advisor_category_bands", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.LocalModelAdvisorConsultRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("AdvisorSkippedForInjection")
+                        .HasColumnType("boolean")
+                        .HasColumnName("advisor_skipped_for_injection");
+
+                    b.Property<double>("BaseConfidence")
+                        .HasColumnType("double precision")
+                        .HasColumnName("base_confidence");
+
+                    b.Property<int>("BaseSeverity")
+                        .HasColumnType("integer")
+                        .HasColumnName("base_severity");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("category");
+
+                    b.Property<Guid>("ClassificationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("classification_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("EnsembleDetailJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("ensemble_detail");
+
+                    b.Property<string>("FailureKind")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_kind");
+
+                    b.Property<double>("FinalConfidence")
+                        .HasColumnType("double precision")
+                        .HasColumnName("final_confidence");
+
+                    b.Property<int>("FinalSeverity")
+                        .HasColumnType("integer")
+                        .HasColumnName("final_severity");
+
+                    b.Property<Guid>("IncidentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("incident_id");
+
+                    b.Property<string>("InjectionCategoriesJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("[]")
+                        .HasColumnName("injection_categories");
+
+                    b.Property<bool>("InjectionDetected")
+                        .HasColumnType("boolean")
+                        .HasColumnName("injection_detected");
+
+                    b.Property<int?>("LatencyMs")
+                        .HasColumnType("integer")
+                        .HasColumnName("latency_ms");
+
+                    b.Property<string>("ModelId")
+                        .HasColumnType("text")
+                        .HasColumnName("model_id");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("integer")
+                        .HasColumnName("outcome");
+
+                    b.Property<bool>("ServedFromCache")
+                        .HasColumnType("boolean")
+                        .HasColumnName("served_from_cache");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClassificationId");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.ToTable("local_model_advisor_consults", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.LocalModelAdvisorInjectionPatternRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("category");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("description");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<string>("Pattern")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("pattern");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.ToTable("local_model_advisor_injection_patterns", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.LocalModelAdvisorPromptTemplateRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("ApplicationInstructions")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("application_instructions");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("created_by");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("note");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<string>("SystemInstructions")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("system_instructions");
+
+                    b.Property<string>("TemplateId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("template_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TemplateId")
+                        .IsUnique()
+                        .HasFilter("is_active");
+
+                    b.HasIndex("TemplateId", "Revision")
+                        .IsUnique();
+
+                    b.ToTable("local_model_advisor_prompt_templates", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.LocalModelAdvisorResponseCacheRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("CacheKey")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("cache_key");
+
+                    b.Property<double>("Confidence")
+                        .HasColumnType("double precision")
+                        .HasColumnName("confidence");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("ModelId")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("model_id");
+
+                    b.Property<string>("ReasonsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("reasons_json");
+
+                    b.Property<int>("Severity")
+                        .HasColumnType("integer")
+                        .HasColumnName("severity");
+
+                    b.Property<string>("TemplateVersion")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("template_version");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CacheKey")
+                        .IsUnique();
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.ToTable("local_model_advisor_response_cache", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.LocalModelAdvisorSettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("DeEscalationEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("de_escalation_enabled");
+
+                    b.Property<double>("DeEscalationMinModelConfidence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("double precision")
+                        .HasDefaultValue(0.69999999999999996)
+                        .HasColumnName("de_escalation_min_model_confidence");
+
+                    b.Property<int>("DeEscalationProtectedSeverity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(7)
+                        .HasColumnName("de_escalation_protected_severity");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<string>("Endpoint")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)")
+                        .HasColumnName("endpoint");
+
+                    b.Property<bool>("EnsembleEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("ensemble_enabled");
+
+                    b.Property<int>("InjectionAction")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("injection_action");
+
+                    b.Property<double>("InvokeConfidenceMax")
+                        .HasColumnType("double precision")
+                        .HasColumnName("invoke_confidence_max");
+
+                    b.Property<double>("InvokeConfidenceMin")
+                        .HasColumnType("double precision")
+                        .HasColumnName("invoke_confidence_min");
+
+                    b.Property<string>("KeepAlive")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("keep_alive");
+
+                    b.Property<double>("MaxConfidenceDelta")
+                        .HasColumnType("double precision")
+                        .HasColumnName("max_confidence_delta");
+
+                    b.Property<double>("MaxDownwardConfidenceDelta")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("double precision")
+                        .HasDefaultValue(0.10000000000000001)
+                        .HasColumnName("max_downward_confidence_delta");
+
+                    b.Property<int>("MaxDownwardSeverityDelta")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("max_downward_severity_delta");
+
+                    b.Property<int>("MaxSeverityDelta")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_severity_delta");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("model");
+
+                    b.Property<bool>("ResponseCacheEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("response_cache_enabled");
+
+                    b.Property<int>("ResponseCacheTtlHours")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(72)
+                        .HasColumnName("response_cache_ttl_hours");
+
+                    b.Property<string>("SecondModel")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("second_model");
+
+                    b.Property<string>("SecondModelEndpoint")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)")
+                        .HasDefaultValue("http://127.0.0.1:11434")
+                        .HasColumnName("second_model_endpoint");
+
+                    b.Property<DateTimeOffset?>("SeededAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("seeded_at");
+
+                    b.Property<double>("Temperature")
+                        .HasColumnType("double precision")
+                        .HasColumnName("temperature");
+
+                    b.Property<int>("TimeoutMs")
+                        .HasColumnType("integer")
+                        .HasColumnName("timeout_ms");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("local_model_advisor_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_local_model_advisor_settings_fixed_id", "id = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.MikroTikRouterRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("BaseUrl")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("base_url");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<string>("PasswordCiphertext")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("password_ciphertext");
+
+                    b.Property<string>("PinnedCertificateSha256")
+                        .HasColumnType("text")
+                        .HasColumnName("pinned_cert_sha256");
+
+                    b.Property<int>("RowVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_version");
+
+                    b.Property<string>("TransportMode")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("transport_mode");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("updated_by");
+
+                    b.Property<string>("Username")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("username");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("mikrotik_routers", (string)null);
                 });
 
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.NormalizedEventRow", b =>
@@ -735,6 +2046,46 @@ namespace Viegard.Persistence.Postgres.Migrations
                     b.ToTable("events", (string)null);
                 });
 
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.PolicyPostureSettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("DryRun")
+                        .HasColumnType("boolean")
+                        .HasColumnName("dry_run");
+
+                    b.Property<bool>("EmergencyStop")
+                        .HasColumnType("boolean")
+                        .HasColumnName("emergency_stop");
+
+                    b.Property<bool>("ManualApprovalMode")
+                        .HasColumnType("boolean")
+                        .HasColumnName("manual_approval_mode");
+
+                    b.Property<int>("RowVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_version");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("policy_posture_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_policy_posture_settings_fixed_id", "id = 1");
+                        });
+                });
+
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.PolicyRow", b =>
                 {
                     b.Property<int>("Id")
@@ -764,6 +2115,46 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .IsUnique();
 
                     b.ToTable("policies", (string)null);
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.PolicyThresholdSettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<double>("ActionConfidence")
+                        .HasColumnType("double precision")
+                        .HasColumnName("action_confidence");
+
+                    b.Property<int>("ActionMinSeverity")
+                        .HasColumnType("integer")
+                        .HasColumnName("action_min_severity");
+
+                    b.Property<double>("ReviewConfidence")
+                        .HasColumnType("double precision")
+                        .HasColumnName("review_confidence");
+
+                    b.Property<int>("RowVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_version");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("policy_threshold_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_policy_threshold_settings_fixed_id", "id = 1");
+                        });
                 });
 
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.QueueCounterRow", b =>
@@ -967,6 +2358,10 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("text")
                         .HasColumnName("last_cycle_counts_json");
 
+                    b.Property<int?>("LocalModelAdvisorConsultsDays")
+                        .HasColumnType("integer")
+                        .HasColumnName("local_model_advisor_consults_days");
+
                     b.Property<int?>("RawObservationsDays")
                         .HasColumnType("integer")
                         .HasColumnName("raw_observations_days");
@@ -994,6 +2389,42 @@ namespace Viegard.Persistence.Postgres.Migrations
                     b.ToTable("retention_settings", null, t =>
                         {
                             t.HasCheckConstraint("CK_retention_settings_fixed_id", "id = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.SessionSecuritySettingsRow", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<int>("ResumeStashTtlSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("resume_stash_ttl_seconds");
+
+                    b.Property<int>("RowVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_version");
+
+                    b.Property<int>("StepUpValiditySeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("step_up_validity_seconds");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("session_security_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_session_security_settings_fixed_id", "id = 1");
                         });
                 });
 
@@ -1093,6 +2524,15 @@ namespace Viegard.Persistence.Postgres.Migrations
                 });
 
             modelBuilder.Entity("Viegard.Persistence.Postgres.Model.AdminWebAuthnCredentialRow", b =>
+                {
+                    b.HasOne("Viegard.Persistence.Postgres.Model.AdminUserRow", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Viegard.Persistence.Postgres.Model.AppPasswordRow", b =>
                 {
                     b.HasOne("Viegard.Persistence.Postgres.Model.AdminUserRow", null)
                         .WithMany()

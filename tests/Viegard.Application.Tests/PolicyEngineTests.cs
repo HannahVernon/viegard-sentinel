@@ -25,7 +25,7 @@ public sealed class PolicyEngineTests
             AiClassification(fixture.IncidentId, confidence: 1.0, severity: 10),
             ActiveContext with { EmergencyStop = true });
 
-        Assert.Equal(DecisionOutcome.Deny, decision.Outcome);
+        Assert.Equal(DecisionOutcome.RecordOnly, decision.Outcome);
         Assert.Contains("Emergency stop", decision.Rationale, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -42,7 +42,7 @@ public sealed class PolicyEngineTests
             ActiveContext with { DryRun = true });
 
         Assert.Equal(DecisionOutcome.DryRun, wouldAct.Outcome);
-        Assert.Equal(DecisionOutcome.Deny, recordOnly.Outcome);
+        Assert.Equal(DecisionOutcome.RecordOnly, recordOnly.Outcome);
     }
 
     [Fact]
@@ -55,6 +55,22 @@ public sealed class PolicyEngineTests
             ActiveContext with { ManualApprovalMode = true });
 
         Assert.Equal(DecisionOutcome.RequireApproval, decision.Outcome);
+    }
+
+    [Fact]
+    public async Task Manual_approval_mode_wins_over_dry_run_so_reviews_exist_under_dry_run_posture()
+    {
+        var fixture = await CreateFixtureAsync();
+
+        var wouldAct = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.95, severity: 8),
+            ActiveContext with { DryRun = true, ManualApprovalMode = true });
+        var recordOnly = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.5, severity: 8),
+            ActiveContext with { DryRun = true, ManualApprovalMode = true });
+
+        Assert.Equal(DecisionOutcome.RequireApproval, wouldAct.Outcome);
+        Assert.Equal(DecisionOutcome.RecordOnly, recordOnly.Outcome);
     }
 
     [Fact]
@@ -72,9 +88,58 @@ public sealed class PolicyEngineTests
             AiClassification(fixture.IncidentId, confidence: 0.5, severity: 8),
             ActiveContext);
 
-        Assert.Equal(DecisionOutcome.Permit, action.Outcome);
+        Assert.Equal(DecisionOutcome.ActionAuthorized, action.Outcome);
         Assert.Equal(DecisionOutcome.RequireApproval, review.Outcome);
-        Assert.Equal(DecisionOutcome.Deny, recordOnly.Outcome);
+        Assert.Equal(DecisionOutcome.RecordOnly, recordOnly.Outcome);
+    }
+
+    [Fact]
+    public async Task Policy_engine_reads_current_policy_threshold_snapshot()
+    {
+        var thresholdStore = new InMemoryPolicyThresholdSettingsStore();
+        var thresholdSource = new PolicyThresholdSource(thresholdStore);
+        var now = new DateTimeOffset(2026, 9, 16, 14, 30, 0, TimeSpan.Zero);
+        var created = await thresholdStore.UpdateAsync(
+            new PolicyThresholdSettings
+            {
+                ReviewConfidence = 0.6,
+                ActionConfidence = 0.8,
+                ActionMinSeverity = 7,
+                UpdatedAt = now,
+                UpdatedBy = "test",
+            },
+            expectedRowVersion: 0,
+            updatedBy: "hannah",
+            updatedAt: now);
+        Assert.True(created.Succeeded);
+        var createdSettings = created.Settings!;
+        await thresholdSource.RefreshAsync();
+        var fixture = await CreateFixtureAsync(thresholdSource: thresholdSource);
+
+        var first = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.75, severity: 7),
+            ActiveContext);
+        Assert.Equal(DecisionOutcome.RequireApproval, first.Outcome);
+
+        var updated = await thresholdStore.UpdateAsync(
+            createdSettings with
+            {
+                ReviewConfidence = 0.8,
+                ActionConfidence = 0.95,
+                ActionMinSeverity = 7,
+            },
+            expectedRowVersion: createdSettings.RowVersion,
+            updatedBy: "hannah",
+            updatedAt: now.AddMinutes(1));
+        Assert.True(updated.Succeeded);
+        await thresholdSource.RefreshAsync();
+
+        var afterRefresh = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.75, severity: 7),
+            ActiveContext);
+        Assert.Equal(DecisionOutcome.RecordOnly, afterRefresh.Outcome);
+        var thresholds = Assert.Single(afterRefresh.Guardrails, guardrail => guardrail.GuardrailName == PolicyGuardrailNames.Thresholds);
+        Assert.Contains("review requires confidence >= 0.8", thresholds.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -89,7 +154,7 @@ public sealed class PolicyEngineTests
             DeterministicClassification(fixture.IncidentId, confidence: 0.8, severity: 2),
             ActiveContext);
 
-        Assert.Equal(DecisionOutcome.Permit, action.Outcome);
+        Assert.Equal(DecisionOutcome.ActionAuthorized, action.Outcome);
         Assert.Equal(DecisionOutcome.RequireApproval, review.Outcome);
         Assert.Contains("Raw evidence threshold", action.Rationale, StringComparison.OrdinalIgnoreCase);
     }
@@ -103,7 +168,7 @@ public sealed class PolicyEngineTests
             AiClassification(fixture.IncidentId, confidence: 1.0, severity: 10),
             ActiveContext);
 
-        Assert.Equal(DecisionOutcome.Deny, decision.Outcome);
+        Assert.Equal(DecisionOutcome.RecordOnly, decision.Outcome);
         var protectedGuardrail = Assert.Single(
             decision.Guardrails,
             g => g.GuardrailName == PolicyGuardrailNames.ProtectedAddress);
@@ -111,13 +176,69 @@ public sealed class PolicyEngineTests
     }
 
     [Fact]
-    public async Task Rate_cap_exceeded_requires_approval()
+    public async Task Policy_engine_extracts_target_ip_from_prefixed_correlation_key()
+    {
+        var fixture = await CreateFixtureAsync("198.51.100.10|window=60s");
+
+        var decision = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.95, severity: 8),
+            ActiveContext);
+
+        Assert.Equal(DecisionOutcome.ActionAuthorized, decision.Outcome);
+        var protectedGuardrail = Assert.Single(
+            decision.Guardrails,
+            g => g.GuardrailName == PolicyGuardrailNames.ProtectedAddress);
+        Assert.True(protectedGuardrail.Passed);
+        Assert.Contains("198.51.100.10", protectedGuardrail.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Authorized_decisions_carry_target_ip_and_duration_for_the_dispatcher()
+    {
+        // The unattended dispatcher acts on these structured fields; the
+        // first live ActionAuthorized decision carried neither and nothing
+        // happened, so this pins the contract.
+        var fixture = await CreateFixtureAsync("198.51.100.44");
+
+        var authorized = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.95, severity: 8),
+            ActiveContext);
+        var dryRun = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.95, severity: 8),
+            ActiveContext with { DryRun = true });
+        var review = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.95, severity: 8),
+            ActiveContext with { ManualApprovalMode = true });
+        var recordOnly = await fixture.Engine.EvaluateAsync(
+            AiClassification(fixture.IncidentId, confidence: 0.5, severity: 8),
+            ActiveContext);
+
+        Assert.Equal(DecisionOutcome.ActionAuthorized, authorized.Outcome);
+        Assert.Equal("198.51.100.44", authorized.AuthorizedTargetIp);
+        Assert.NotNull(authorized.RecommendedActionDuration);
+        Assert.True(authorized.RecommendedActionDuration > TimeSpan.Zero);
+
+        Assert.Equal(DecisionOutcome.DryRun, dryRun.Outcome);
+        Assert.Equal("198.51.100.44", dryRun.AuthorizedTargetIp);
+        Assert.NotNull(dryRun.RecommendedActionDuration);
+
+        Assert.Equal(DecisionOutcome.RequireApproval, review.Outcome);
+        Assert.Null(review.AuthorizedTargetIp);
+        Assert.Null(review.RecommendedActionDuration);
+
+        Assert.Equal(DecisionOutcome.RecordOnly, recordOnly.Outcome);
+        Assert.Null(recordOnly.AuthorizedTargetIp);
+        Assert.Null(recordOnly.RecommendedActionDuration);
+    }
+
+    [Fact]
+    public async Task Rate_cap_exceeded_requires_approval_without_latching_the_breaker()
     {
         var fixture = await CreateFixtureAsync();
         var now = DateTimeOffset.UtcNow;
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < 200; i++)
         {
-            await fixture.GuardrailState.RecordAutoActionAsync(now.AddMinutes(-i));
+            await fixture.GuardrailState.RecordAutoActionAsync(now.AddSeconds(-i));
         }
 
         var decision = await fixture.Engine.EvaluateAsync(
@@ -126,6 +247,10 @@ public sealed class PolicyEngineTests
 
         Assert.Equal(DecisionOutcome.RequireApproval, decision.Outcome);
         Assert.Contains(decision.Guardrails, g => g.GuardrailName == PolicyGuardrailNames.RateCaps && !g.Passed);
+        // The cap is a rolling-window throttle and must self-recover; it no
+        // longer latches the circuit breaker (which would have required a
+        // pipeline restart to clear).
+        Assert.False(await fixture.GuardrailState.IsCircuitBreakerOpenAsync());
     }
 
     [Fact]
@@ -190,7 +315,7 @@ public sealed class PolicyEngineTests
             MailClassification(mailEventId, confidence: 0.95, severity: 8),
             ActiveContext);
 
-        Assert.Equal(DecisionOutcome.Deny, decision.Outcome);
+        Assert.Equal(DecisionOutcome.RecordOnly, decision.Outcome);
         var allowlist = Assert.Single(decision.Guardrails, g => g.GuardrailName == PolicyGuardrailNames.Allowlist);
         Assert.False(allowlist.Passed);
     }
@@ -215,7 +340,7 @@ public sealed class PolicyEngineTests
 
         var allowlist = Assert.Single(decision.Guardrails, g => g.GuardrailName == PolicyGuardrailNames.Allowlist);
         Assert.True(allowlist.Passed);
-        Assert.NotEqual(DecisionOutcome.Deny, decision.Outcome);
+        Assert.NotEqual(DecisionOutcome.RecordOnly, decision.Outcome);
     }
 
     [Fact]
@@ -246,7 +371,7 @@ public sealed class PolicyEngineTests
             MailClassification(mailEventId, confidence: 0.95, severity: 8),
             ActiveContext);
 
-        Assert.Equal(DecisionOutcome.Deny, decision.Outcome);
+        Assert.Equal(DecisionOutcome.RecordOnly, decision.Outcome);
     }
 
     private static async Task<Guid> AddMailEventAsync(InMemoryEventStore eventStore, string fromAddress)
@@ -280,7 +405,10 @@ public sealed class PolicyEngineTests
             RecommendedAction = "move-to-spam",
         };
 
-    private static async Task<PolicyFixture> CreateFixtureAsync(string ip = "198.51.100.10", PolicyOptions? options = null)
+    private static async Task<PolicyFixture> CreateFixtureAsync(
+        string ip = "198.51.100.10",
+        PolicyOptions? options = null,
+        PolicyThresholdSource? thresholdSource = null)
     {
         options ??= new PolicyOptions();
         var incidentStore = new InMemoryIncidentStore();
@@ -292,6 +420,7 @@ public sealed class PolicyEngineTests
         return new PolicyFixture(
             new DefaultPolicyEngine(
                 Options.Create(options),
+                thresholdSource ?? new PolicyThresholdSource(),
                 new ProtectedAddressList(options.ProtectedCidrs),
                 incidentStore,
                 eventStore,

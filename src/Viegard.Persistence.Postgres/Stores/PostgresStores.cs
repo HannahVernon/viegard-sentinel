@@ -1100,11 +1100,7 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
         }
 
         var nextCursor = rows.Count > safePageSize && items.Count > 0 ? items[^1].Id : (Guid?)null;
-        // COUNT(*) is acceptable for these operator-only admin lists at the
-        // expected scale, and keeps the page indicator honest.
-        var totalCount = await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null))
-            .LongCountAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var totalCount = await CountAuditAsync(db, filter, sort, cancellationToken).ConfigureAwait(false);
         var preceding = items.Count == 0
             ? 0
             : await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: items[0].Id, limit: null))
@@ -1123,15 +1119,37 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
         var safePageSize = PostgresPaging.SafePageSize(pageSize);
         await using var db = await factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         PostgresPaging.ApplySearchTimeout(db, filter?.Text);
-        var totalCount = await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null))
-            .LongCountAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var totalCount = await CountAuditAsync(db, filter, sort, cancellationToken).ConfigureAwait(false);
         var offset = PostgresPaging.BoundaryOffset(pageNumber, safePageSize, totalCount);
         return offset is null
             ? null
             : await db.Database.SqlQuery<Guid>(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null, boundaryOffset: offset.Value))
                 .FirstOrDefaultAsync(cancellationToken)
                 .ConfigureAwait(false);
+    }
+
+    // An exact COUNT(*) over a large audit table exceeds the command timeout
+    // (54 million rows took longer than 30 seconds), so an unfiltered list
+    // uses the planner's row estimate.  The page indicator is then approximate;
+    // filtered lists and small tables keep the exact count.
+    private static async ValueTask<long> CountAuditAsync(
+        ViegardDbContext db,
+        AuditListFilter? filter,
+        ListSort<AuditSortColumn>? sort,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(filter?.Text) && filter?.Stage is null)
+        {
+            var estimate = await PostgresPaging.EstimateRowCountAsync(db, "audit_records", cancellationToken).ConfigureAwait(false);
+            if (estimate is { } rows)
+            {
+                return rows;
+            }
+        }
+
+        return await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null))
+            .LongCountAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static readonly Func<int, string>[] AuditSearchClauses =
@@ -2051,6 +2069,22 @@ internal static class PostgresPaging
         {
             db.Database.SetCommandTimeout(TimeSpan.FromSeconds(60));
         }
+    }
+
+    /// <summary>Below this the planner estimate may be stale, and an exact count is cheap.</summary>
+    private const long EstimateThreshold = 100_000;
+
+    /// <summary>
+    /// Planner row estimate for a table, or null when the table is small or
+    /// has not been analyzed so the caller should count exactly.
+    /// </summary>
+    public static async ValueTask<long?> EstimateRowCountAsync(ViegardDbContext db, string tableName, CancellationToken cancellationToken)
+    {
+        var estimate = await db.Database
+            .SqlQuery<long>($"SELECT GREATEST(c.reltuples, 0)::bigint AS \"Value\" FROM pg_class c WHERE c.oid = to_regclass({tableName})")
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return estimate >= EstimateThreshold ? estimate : null;
     }
 
     public static long? BoundaryOffset(int pageNumber, int pageSize, long totalCount)

@@ -353,7 +353,7 @@ The upgrade command exits quickly when the deployed marker matches clone HEAD, s
 
 ## UI-driven satellite upgrades
 
-The Admin UI can request a satellite upgrade from **Configuration** -> **Upgrades** by selecting a known target or typing a new one.  Known targets come from prior upgrade command history plus `vm`; typing a new target is valid as long as it follows the same lowercase target character set.  A request only queues a fixed-verb row in `host_upgrade_commands`; it does not give the Admin UI Windows execution rights.
+The Admin UI can request a satellite upgrade from **Configuration** -> **Upgrades** by selecting a known target or typing a new one.  Known targets come from `vm` plus the upgrade target each registered satellite reports; typing a new target is valid as long as it follows the same lowercase target character set.  A request only queues a fixed-verb row in `host_upgrade_commands`; it does not give the Admin UI Windows execution rights.
 
 Each Windows satellite claims only the target written in its local `Viegard:HostUpgradeAgent:Target` setting.  The MDaemon installer writes this section during install, and upgrades merge it into older preserved configurations without changing existing values.  The default target is the lowercase Windows computer name, so each host naturally has a distinct target unless the operator chooses another valid value.
 
@@ -402,7 +402,7 @@ sc.exe delete ViegardSatelliteMDaemon
 Remove-Item -LiteralPath "C:\Program Files\Viegard Satellite\MDaemon" -Recurse -Force
 ```
 
-Then remove the corresponding database role after confirming no other host uses it.  The preferred path is **Configuration** -> **Satellites** -> **Revoke** in the admin UI.  Stop the satellite service first so there is no active database connection.  SQL fallback:
+Then remove the corresponding database role after confirming no other host uses it.  The preferred path is **Configuration** -> **Satellites** -> **Revoke** in the admin UI.  Revoke also removes the satellite's registry row (so it leaves the upgrade list) and supersedes its Pending upgrade commands; telemetry and finished command history stay, and the dashboard stops showing the instance once its telemetry is 24 hours old.  Installing the satellite again later recreates the role and the registry row.  Stop the satellite service first so there is no active database connection.  SQL fallback (this does not remove the registry row or Pending commands):
 
 ```sql
 DROP OWNED BY "viegard_sat_mdaemon01";

@@ -15,4 +15,10 @@ public interface IInstanceRegistryStore
     /// so only rows from stopped or renamed instances qualify.
     /// </summary>
     Task<int> DeleteStaleAsync(DateTimeOffset reportedBefore, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes the rows that report the given upgrade target.  A satellite
+    /// that registers again recreates its row on the next heartbeat.
+    /// </summary>
+    Task<int> DeleteByUpgradeTargetAsync(string upgradeTarget, CancellationToken cancellationToken = default);
 }

@@ -18,8 +18,14 @@ public interface IHostUpgradeCommandStore
         int limit = HostUpgradeCommandPolicy.DefaultRecentLimit,
         CancellationToken cancellationToken = default);
 
-    ValueTask<IReadOnlyList<string>> ListTargetsAsync(
-        int limit = HostUpgradeCommandPolicy.DefaultRecentLimit,
+    /// <summary>
+    /// Marks every Pending command for the target as Superseded, for a
+    /// retired satellite that will never claim them.  Running commands are
+    /// left alone.  Returns the number of commands changed.
+    /// </summary>
+    ValueTask<int> SupersedePendingAsync(
+        string target,
+        string detail,
         CancellationToken cancellationToken = default);
 
     ValueTask<HostUpgradeCommand?> ClaimNextPendingAsync(

@@ -32,4 +32,20 @@ public sealed class InMemoryInstanceRegistryStore : IInstanceRegistryStore
 
         return Task.FromResult(removed);
     }
+
+    public Task<int> DeleteByUpgradeTargetAsync(string upgradeTarget, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(upgradeTarget);
+        var removed = 0;
+        foreach (var pair in _registrations)
+        {
+            if (string.Equals(pair.Value.UpgradeTarget, upgradeTarget, StringComparison.Ordinal)
+                && _registrations.TryRemove(pair))
+            {
+                removed++;
+            }
+        }
+
+        return Task.FromResult(removed);
+    }
 }

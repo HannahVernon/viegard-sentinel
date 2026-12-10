@@ -4,12 +4,15 @@ namespace Viegard.Application.Configuration;
 
 public static class HostUpgradeTargetList
 {
+    /// <summary>
+    /// The default target plus the upgrade target of every currently
+    /// registered instance.  Command history does not add targets, so a
+    /// retired satellite drops out once its registry row is gone.
+    /// </summary>
     public static IReadOnlyList<string> BuildKnownTargets(
-        IEnumerable<string> commandHistoryTargets,
         IEnumerable<InstanceRegistration> registrations,
         int limit = HostUpgradeCommandPolicy.DefaultRecentLimit)
     {
-        ArgumentNullException.ThrowIfNull(commandHistoryTargets);
         ArgumentNullException.ThrowIfNull(registrations);
 
         var safeLimit = Math.Clamp(limit, 1, HostUpgradeCommandPolicy.MaxRecentLimit);
@@ -19,11 +22,6 @@ public static class HostUpgradeTargetList
         };
 
         foreach (var target in registrations.Select(registration => registration.UpgradeTarget))
-        {
-            AddIfValid(target);
-        }
-
-        foreach (var target in commandHistoryTargets)
         {
             AddIfValid(target);
         }

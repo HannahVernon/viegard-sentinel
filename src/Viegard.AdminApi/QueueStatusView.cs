@@ -157,6 +157,9 @@ public static class QueueStatusView
         var instanceRows = snapshotsByInstance.Keys
             .Concat(registrationsByInstance.Keys)
             .Distinct(StringComparer.Ordinal)
+            .Where(instanceId => registrationsByInstance.ContainsKey(instanceId)
+                || !snapshotsByInstance.TryGetValue(instanceId, out var known)
+                || now - known.Max(snapshot => snapshot.CapturedAt) <= AdminInstanceRegistrationService.StaleRowAge)
             .Select(instanceId =>
             {
                 snapshotsByInstance.TryGetValue(instanceId, out var instanceSnapshots);

@@ -578,10 +578,38 @@ PostgreSQL has no published port by default.  When Windows satellites need it (D
    sudo netfilter-persistent save
    ```
 
-2. **Server TLS.**  Set `ssl = on` with `ssl_cert_file` and `ssl_key_file` on the PostgreSQL server, using a certificate whose name matches what the satellites connect to.  Satellites connect with `SslMode` `VerifyFull` (D-0062).
+2. **Server TLS.**  Set `ssl = on` with `ssl_cert_file` and `ssl_key_file` on the PostgreSQL server, using a certificate whose name matches what the satellites connect to.  Satellites connect with `SslMode` `VerifyFull` (D-0062).  `viegard-deploy.sh configure --db-tls` does this for you (see below).
 3. **`hostssl`-only `pg_hba.conf` lines for satellite roles.**  Allow each `viegard_sat_` role with `hostssl ... scram-sha-256` from its own address and add a `hostnossl ... reject` line for the same role.  Do not add `host` (any-transport) lines for satellite roles.
 
 The full procedure, the `pg_hba.conf` lines, and the satellite-side installer options are in [satellite-windows.md](satellite-windows.md).
+
+### Enabling server TLS with the deploy script (D-0096)
+
+Pass `--db-tls` to `install` or `configure` (with the complete set of other options you use, since `configure` regenerates the file):
+
+```bash
+sudo ./viegard-deploy.sh configure --db-tls --allowed-sources 192.0.2.0/24 --enable-retention
+cd /opt/viegard-sentinel/deploy && docker compose up -d
+```
+
+The script:
+
+1. Copies `deploy/certs/admin.crt` and `admin.key` (the Let's Encrypt `fullchain.pem` and `privkey.pem` for `--domain`) to `deploy/certs/pg/server.crt` and `server.key`.  PostgreSQL runs as UID 999 and rejects a key other users can read, so the key is owned by 999 with mode 600.
+2. Writes the `viegard-db` settings to `docker-compose.generated.yml`: a `command` of `postgres -c ssl=on -c ssl_cert_file=... -c ssl_key_file=...` and a read-only mount of `./certs/pg` at `/var/lib/postgresql/certs`.  `ssl` cannot be reloaded, so `docker compose up -d` recreates `viegard-db`; expect a short database outage and a pipeline and admin reconnect.
+3. Adds `/etc/letsencrypt/renewal-hooks/deploy/zviegard-db-tls.sh` (it sorts after the admin hook) to re-copy the files and run `docker compose restart viegard-db` after each renewal.  An existing hook file is kept.
+4. On `upgrade`, re-syncs the copy and restarts `viegard-db` when the certificate changed.  `status` shows the database certificate expiry.
+
+The certificate must name the host the satellites connect to (a SAN for `viegard.mvct.com`, for example).  The script does not publish 5432, change the firewall, or edit `pg_hba.conf`; those two controls stay manual.
+
+If your own `docker-compose.yml` declares a `command` for `viegard-db`, it replaces the generated one, so add the same three `-c` flags there.  To do the whole job by hand instead, add this to `viegard-db` in `docker-compose.yml`, copy the files yourself, and use the hook above:
+
+```yaml
+    command: [ "postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/var/lib/postgresql/certs/server.crt", "-c", "ssl_key_file=/var/lib/postgresql/certs/server.key" ]
+    volumes:
+      - ./certs/pg:/var/lib/postgresql/certs:ro
+```
+
+Verify with `SHOW ssl;` (expect `on`) and, from a satellite, the pipeline log no longer showing `SSL connection requested`.
 
 ### Database connection TLS settings
 

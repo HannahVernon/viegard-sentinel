@@ -518,7 +518,9 @@ EOF
 verify_stack() {
     local d ok=1; d="$(compose_dir)"
     log "Waiting for the admin liveness endpoint..."
-    for _ in $(seq 1 30); do
+    # Kestrel binds only after hosted startup work (for example the router credential re-protect) finishes, which can take minutes.
+    local wait_s="${VIEGARD_LIVENESS_WAIT_S:-300}"
+    for _ in $(seq 1 $((wait_s / 2))); do
         if admin_alive; then
             ok=0; break
         fi
@@ -528,7 +530,7 @@ verify_stack() {
     if [ "$ok" -eq 0 ]; then
         log "Admin liveness check passed."
     else
-        warn "Admin liveness check did not pass within 60s.  Inspect: (cd $d && docker compose logs -t --tail 50)"
+        warn "Admin liveness check did not pass within ${wait_s}s.  Inspect: (cd $d && docker compose logs -t --tail 50)"
         return 1
     fi
 }

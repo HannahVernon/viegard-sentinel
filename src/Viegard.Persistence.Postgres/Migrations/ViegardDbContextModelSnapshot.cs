@@ -385,6 +385,10 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("text")
                         .HasColumnName("password_hash");
 
+                    b.Property<int>("SecondFactorFailedCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("second_factor_failed_count");
+
                     b.Property<bool>("TotpEnrolled")
                         .HasColumnType("boolean")
                         .HasColumnName("totp_enrolled");
@@ -464,6 +468,12 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasColumnName("id");
+
+                    b.Property<string>("AllowedSourceNetworks")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)")
+                        .HasColumnName("allowed_source_networks");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")

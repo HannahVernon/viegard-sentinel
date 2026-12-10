@@ -144,7 +144,7 @@ Policy-role instances refresh threshold settings through PostgreSQL notification
 
 The router registry is managed at `/configuration#routers`.  It lets operators add, edit, enable, disable, delete, fetch certificates for, and test MikroTik border routers.  The MikroTik action provider consumes enabled routers, but it ships dark behind dry-run posture until the approval UI slice enqueues action work.
 
-Router credentials are stored encrypted in the database with AES-256-GCM.  The encryption key comes from the mounted secret file `viegard-router-credentials-key`, whose content must be base64 for exactly 32 random bytes.  The deploy script creates it when missing during both install and upgrade.  Replacing this file is key rotation, and it invalidates stored router credentials; re-enter each router password in the UI after rotating it.
+Router credentials are stored encrypted in the database with AES-256-GCM.  The encryption key comes from the mounted secret file `viegard-router-credentials-key`, whose content must be base64 for exactly 32 random bytes.  The deploy script creates it when missing during both install and upgrade.  Replacing this file is key rotation, and it invalidates stored router credentials; re-enter each router password in the UI after rotating it.  Each credential is also bound to the router id, base URL, username, and transport mode (D-0070), so changing any of those on a router requires re-entering its password.  Credentials written by earlier versions are upgraded to the bound format automatically when the admin service starts.
 
 RouterOS 7.24.2 live verification on 2026-09-16 showed the dedicated group needs `read`, `write`, `api`, and `rest-api`.  The `rest-api` policy alone is not sufficient; RouterOS also requires `api` for REST calls.  Source-restrict the dedicated user to the Viegard host:
 
@@ -281,7 +281,7 @@ chown 1654 secrets/viegard-admin-bootstrap-password
 chmod 400 secrets/viegard-admin-bootstrap-password
 ```
 
-When no `admin_users` rows exist, the admin service creates `Viegard__Admin__Bootstrap__Username` (default `admin`) from that secret.  The first login forces a password change, then TOTP enrollment with a manual base32 secret and otpauth URI.  Recovery codes are shown once after enrollment or regeneration.  Store them outside Viegard.
+When no `admin_users` rows exist, the admin service creates `Viegard__Admin__Bootstrap__Username` (default `admin`) from that secret.  The first login forces a password change, then TOTP enrollment with a manual base32 secret and otpauth URI (the server issues the secret and holds it in a short-lived protected cookie; a secret posted by the browser is ignored).  Repeated second-factor failures lock the account with a growing delay that a correct password does not reset; apply the AddSecondFactorFailedCount migration before deploying.  Recovery codes are shown once after enrollment or regeneration.  Store them outside Viegard.
 
 If the bootstrap secret is missing and no users exist, the host stays up but the UI remains locked.  Add the secret and restart the admin service.
 

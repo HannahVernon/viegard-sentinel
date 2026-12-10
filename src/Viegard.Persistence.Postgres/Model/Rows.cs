@@ -915,6 +915,8 @@ public sealed class AdminUserRow
 
     public int FailedLoginCount { get; set; }
 
+    public int SecondFactorFailedCount { get; set; }
+
     public DateTimeOffset? LockedUntil { get; set; }
 
     public bool MustChangePassword { get; set; }
@@ -1005,6 +1007,8 @@ public sealed class AppPasswordRow
     public DateTimeOffset? LastUsedAt { get; set; }
 
     public DateTimeOffset? RevokedAt { get; set; }
+
+    public string AllowedSourceNetworks { get; set; } = string.Empty;
 }
 
 public sealed class AdminSessionRow

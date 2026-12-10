@@ -312,6 +312,22 @@ public sealed class AdminConfigurationEndpointsTests
     }
 
     [Fact]
+    public async Task Update_router_changing_base_url_without_password_is_rejected()
+    {
+        var fixture = await EndpointFixture.CreateAsync(freshStepUp: true);
+        var created = await fixture.Routers.CreateAsync(Router("router-a"), "cipher-existing");
+        var repointed = created.Router! with { BaseUrl = "http://198.51.100.77" };
+        fixture.Context.Request.Form = RouterUpdateForm(repointed, password: "");
+
+        var result = await fixture.InvokeUpdateRouterAsync();
+        var location = await ExecuteRedirectAsync(result, fixture.Context);
+
+        Assert.Contains("requires%20re-entering%20the%20router%20password", location, StringComparison.Ordinal);
+        var stored = await fixture.Routers.GetAsync(created.Router!.Id);
+        Assert.Equal(created.Router.BaseUrl, stored!.BaseUrl);
+    }
+
+    [Fact]
     public async Task Request_host_upgrade_requires_step_up_before_mutating()
     {
         var fixture = await EndpointFixture.CreateAsync(freshStepUp: false);
@@ -1154,6 +1170,28 @@ public sealed class AdminConfigurationEndpointsTests
     }
 
     [Fact]
+    public async Task Request_doh_probe_requires_step_up_before_signalling()
+    {
+        var fixture = await EndpointFixture.CreateAsync(freshStepUp: false);
+        await fixture.DohSettings.UpdateAsync(
+            new DohBlocklistSettings { Enabled = true, ProbeEnabled = true },
+            expectedRowVersion: 0,
+            "hannah",
+            DateTimeOffset.UtcNow);
+        fixture.Context.Request.Form = EmptyForm();
+
+        var result = await fixture.InvokeRequestDohProbeAsync();
+        var location = await ExecuteRedirectAsync(result, fixture.Context);
+
+        Assert.Contains("Step-up%20verification%20is%20required", location, StringComparison.Ordinal);
+        Assert.False(await fixture.DohProbeTrigger.WaitForRequestAsync(TimeSpan.Zero));
+        Assert.Contains(fixture.AuditLedger.Records, record =>
+            record.Summary.Contains("StepUpFailed", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.AuditLedger.Records, record =>
+            record.Summary.Contains("requested an immediate DoH probe cycle", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Request_doh_probe_is_rejected_when_the_blocklist_is_disabled()
     {
         var fixture = await EndpointFixture.CreateAsync(freshStepUp: true);
@@ -1856,6 +1894,8 @@ public sealed class AdminConfigurationEndpointsTests
                 DohSettings,
                 DohProbeTrigger,
                 Users,
+                Sessions,
+                AuthAuditor,
                 ConfigAuditor);
 
         public Task<IResult> InvokeSavePolicyThresholdsAsync() =>
@@ -1993,12 +2033,14 @@ public sealed class AdminConfigurationEndpointsTests
 
     private sealed class PlainRouterCredentialProtector : IRouterCredentialProtector
     {
-        public string Protect(Guid routerId, string password) =>
-            $"protected:{routerId:N}:{password}";
+        public string Protect(MikroTikRouter router, string password) =>
+            $"protected:{router.Id:N}:{router.BaseUrl}:{router.Username}:{router.TransportMode}:{password}";
 
-        public string Unprotect(Guid routerId, string ciphertext)
+        public bool IsLegacyFormat(string ciphertext) => false;
+
+        public string Unprotect(MikroTikRouter router, string ciphertext)
         {
-            var prefix = $"protected:{routerId:N}:";
+            var prefix = $"protected:{router.Id:N}:{router.BaseUrl}:{router.Username}:{router.TransportMode}:";
             if (!ciphertext.StartsWith(prefix, StringComparison.Ordinal))
             {
                 throw new RouterCredentialProtectionException("Router credential ciphertext could not be authenticated for this router.");

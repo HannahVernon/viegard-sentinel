@@ -896,7 +896,7 @@ public static class AdminConfigurationEndpoints
         string passwordCiphertext;
         try
         {
-            passwordCiphertext = protector.Protect(router.Id, password!);
+            passwordCiphertext = protector.Protect(router, password!);
         }
         catch (RouterCredentialProtectionException ex)
         {
@@ -951,12 +951,22 @@ public static class AdminConfigurationEndpoints
             return Redirect(RouterEditPath(id), error: error);
         }
 
+        var credentialTargetChanged = !string.Equals(before.BaseUrl, router.BaseUrl, StringComparison.Ordinal)
+            || !string.Equals(before.Username, router.Username, StringComparison.Ordinal)
+            || before.TransportMode != router.TransportMode;
+        if (password is null && credentialTargetChanged)
+        {
+            return Redirect(
+                RouterEditPath(id),
+                error: "Changing the base URL, username, or transport mode requires re-entering the router password, because the stored credential is bound to those values.");
+        }
+
         string? passwordCiphertext = null;
         if (password is not null)
         {
             try
             {
-                passwordCiphertext = protector.Protect(router.Id, password);
+                passwordCiphertext = protector.Protect(router, password);
             }
             catch (RouterCredentialProtectionException ex)
             {
@@ -1597,6 +1607,8 @@ public static class AdminConfigurationEndpoints
         IDohBlocklistSettingsStore dohSettings,
         IDohProbeTrigger probeTrigger,
         IAdminUserStore users,
+        IAdminSessionStore sessions,
+        AdminAuthAuditor authAuditor,
         AdminConfigAuditor configAuditor)
     {
         await ReadFormAsync(context, antiforgery).ConfigureAwait(false);
@@ -1604,6 +1616,17 @@ public static class AdminConfigurationEndpoints
         if (user is null)
         {
             return Results.Redirect("/login");
+        }
+
+        if (!await AdminStepUpGate.HasRecentStepUpAsync(context, sessions).ConfigureAwait(false))
+        {
+            await authAuditor.RecordAsync(
+                AdminAuthEventKind.StepUpFailed,
+                user.Username,
+                context,
+                enqueueForCorrelation: true,
+                cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            return Redirect(DohBlocklistSettingsConfigurationPath, error: "Step-up verification is required before requesting a DoH probe.");
         }
 
         var settings = await dohSettings.GetAsync(context.RequestAborted).ConfigureAwait(false);

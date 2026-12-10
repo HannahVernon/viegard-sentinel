@@ -386,6 +386,8 @@ Disaster-recovery posture (D-0024): the dumps live on the VM disk, so they ride 
 
 **Backup file protection:** dumps carry everything the database holds, which once mail ingestion is live includes full message bodies and your security event history.  The sidecar writes them mode 600 (root-owned) via `umask 077`, and the directory should be `700` (step 1).  If you deployed before this hardening, tighten existing files: `chmod 700 backups/postgres && chmod 600 backups/postgres/*.dump`.
 
+**Deploy configuration backup (D-0095):** the same loop also writes `backups/postgres/viegard-config-<date>.tar.gz` (mode 600, same 14-day retention) holding `docker-compose.yml`, `docker-compose.generated.yml` and `.env` from the deploy directory, whichever exist.  The sidecar mounts the deploy directory read-only at `/deploy-config` (`- ./:/deploy-config:ro`) and archives only those three files.  They are not in git, and the generated file is rebuilt from `viegard-deploy.sh configure`, so the archive saves you from reconstructing the options.  TLS certificates and `secrets/` are not included.  An existing deployment must add the `./:/deploy-config:ro` volume and the archive step from `docker-compose.example.yml` to its own `docker-compose.yml`, then run `docker compose up -d viegard-db-backup`.  To restore, extract the archive into the deploy directory: `tar -xzf backups/postgres/viegard-config-<date>.tar.gz -C .`.
+
 ## 5. Enable data sources
 
 Sources ship disabled; enable them deliberately, one at a time.

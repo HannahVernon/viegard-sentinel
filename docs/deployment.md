@@ -38,10 +38,13 @@ sudo ./viegard-deploy.sh upgrade --branch main
 # allowlist, retention with the reference periods, syslog listener):
 sudo ./viegard-deploy.sh configure --domain admin.example.com \
     --allowed-sources 192.0.2.0/24 --enable-retention \
-    --enable-syslog --syslog-sources 192.0.2.10
+    --enable-syslog --syslog-sources 192.0.2.10 \
+    --protected-cidrs 198.51.100.7,203.0.113.0/28
 ```
 
 The `configure` command writes `deploy/docker-compose.generated.yml` and points `COMPOSE_FILE` in `deploy/.env` at `docker-compose.generated.yml:docker-compose.yml`.  Compose applies the files left to right with later files winning per setting, so the generated file provides defaults and **your `docker-compose.yml` always has the final word**: re-declare any variable there to override the generated value.  Re-running `configure` regenerates the whole generated file from the options given, so pass the complete set you want each run.  Generated array entries (allowlists, the maintenance role) use high indices (`__9`, `__50`+) so they never collide with the `__0..N` entries your own file declares.  One caution: published port lists are appended across files, so if your `docker-compose.yml` already publishes an admin HTTPS port, keep TLS configuration there and do not pass `--domain` to `configure`.
+
+**Protect your own public addresses.**  The built-in `Policy:ProtectedCidrs` list covers private, loopback, link-local, and CGNAT space only.  Your own public addresses (office, VPN egress, ISP block, the SWAG host's public address) are not in it, so a forged or mistaken log line naming one could lead to a ban.  `--protected-cidrs <cidr,...>` writes them as `Viegard__Policy__ProtectedCidrs__50` and up, which append to the built-in list.  When `--enable-syslog` is used without it, an interactive `install` or `configure` prompts for the list and a run with `--yes` or without a terminal prints a warning.  Entries are validated (a `/0` prefix is refused).  The same list also guards DoH and JetPack feed content (D-0080) and the DoH probe (D-0082).
 
 ### Pipeline roles are declared explicitly
 
@@ -250,7 +253,7 @@ Every Viegard object lives in a dedicated PostgreSQL schema rather than `public`
 
 The schema is applied via the connection `search_path`, so the migrations and queue SQL are schema-agnostic.  Keeping application objects out of `public` means a `pg_dump --schema=viegard` captures exactly the application state, and other tooling added to the same database later cannot collide with Viegard tables.
 
-Satellite database roles created from the admin UI use the same configured schema.  Create or rotate those roles from `/configuration#satellites`; the generated password is displayed once and is not recoverable later.
+Satellite database roles created from the admin UI use the same configured schema.  Create or rotate those roles from `/configuration#satellites`; the generated password is displayed once and is not recoverable later.  Satellite roles receive explicit per-table grants only (D-0063); roles created before that change must be re-granted with **Re-apply grants** before their satellites are upgraded (see the Upgrade ordering section of [satellite-windows.md](satellite-windows.md)).
 
 Each admin and pipeline instance reports its running build to the `instance_registry` table at startup and on a heartbeat.  The `/queues` Instances table shows the short commit SHA as Version, with the full informational version in the cell title, plus the instance start age.  Pipeline instances with a configured satellite upgrade agent also report their upgrade target, which lets **Configuration** -> **Upgrades** offer the target before any command has been sent to that satellite.  Because the Docker build context excludes `.git`, the deploy script writes the clone HEAD to a `.build-commit` file before each build and the Dockerfiles pass it to the publish as `SourceRevisionId`; a build started outside the script reports an unstamped version instead of a commit.  Registry rows not reported for 24 hours are deleted automatically by the admin service at startup and hourly, so stopped or renamed instances disappear from the Instances table after a day.
 
@@ -272,7 +275,7 @@ Policy-role instances refresh threshold settings through PostgreSQL notification
 
 The router registry is managed at `/configuration#routers`.  It lets operators add, edit, enable, disable, delete, fetch certificates for, and test MikroTik border routers.  The MikroTik action provider consumes enabled routers, but it ships dark behind dry-run posture until the approval UI slice enqueues action work.
 
-Router credentials are stored encrypted in the database with AES-256-GCM.  The encryption key comes from the mounted secret file `viegard-router-credentials-key`, whose content must be base64 for exactly 32 random bytes.  The deploy script creates it when missing during both install and upgrade.  Replacing this file is key rotation, and it invalidates stored router credentials; re-enter each router password in the UI after rotating it.
+Router credentials are stored encrypted in the database with AES-256-GCM.  The encryption key comes from the mounted secret file `viegard-router-credentials-key`, whose content must be base64 for exactly 32 random bytes.  The deploy script creates it when missing during both install and upgrade.  Replacing this file is key rotation, and it invalidates stored router credentials; re-enter each router password in the UI after rotating it.  Each credential is also bound to the router id, base URL, username, and transport mode (D-0070), so changing any of those on a router requires re-entering its password.  Credentials written by earlier versions are upgraded to the bound format automatically when the admin service starts.
 
 RouterOS 7.24.2 live verification on 2026-09-16 showed the dedicated group needs `read`, `write`, `api`, and `rest-api`.  The `rest-api` policy alone is not sufficient; RouterOS also requires `api` for REST calls.  Source-restrict the dedicated user to the Viegard host:
 
@@ -409,7 +412,7 @@ chown 1654 secrets/viegard-admin-bootstrap-password
 chmod 400 secrets/viegard-admin-bootstrap-password
 ```
 
-When no `admin_users` rows exist, the admin service creates `Viegard__Admin__Bootstrap__Username` (default `admin`) from that secret.  The first login forces a password change, then TOTP enrollment with a manual base32 secret and otpauth URI.  Recovery codes are shown once after enrollment or regeneration.  Store them outside Viegard.
+When no `admin_users` rows exist, the admin service creates `Viegard__Admin__Bootstrap__Username` (default `admin`) from that secret.  The first login forces a password change, then TOTP enrollment with a manual base32 secret and otpauth URI (the server issues the secret and holds it in a short-lived protected cookie; a secret posted by the browser is ignored).  Repeated second-factor failures lock the account with a growing delay that a correct password does not reset; apply the AddSecondFactorFailedCount migration before deploying.  Recovery codes are shown once after enrollment or regeneration.  Store them outside Viegard.
 
 If the bootstrap secret is missing and no users exist, the host stays up but the UI remains locked.  Add the secret and restart the admin service.
 
@@ -548,6 +551,10 @@ sudo apt install iptables-persistent
 sudo netfilter-persistent save        # after any rule change
 ```
 
+**Bind address.**  The listener binds `Viegard__Sources__Syslog__ListenAddress`, which defaults to `0.0.0.0` (all interfaces inside the container); the host-level exposure is decided by the published port.  To reduce the surface, publish the port on one host address (for example `192.0.2.20:5514:5514/udp`) or set `ListenAddress` to a specific interface address.
+
+**Dedicated VLAN.**  Place the syslog sender and the Viegard host on a dedicated management or logging VLAN, and allow UDP 5514 only between them.  UDP source addresses are not authenticated, so network-layer isolation is the control that prevents a hostile host from injecting log lines.  Viegard also bounds the damage: the allowlist, the datagram size cap (`MaxDatagramBytes`, default 8192), the per-source rate cap (`MaxDatagramsPerSourcePerSecond`, default 500), and canonical IP parsing of every nginx log line (malformed addresses are dropped and counted, D-0083).  A shared-token option was considered and not added (D-0083).
+
 Notes:
 
 - This is defense-in-depth layer two.  Layer one is Viegard's own fail-closed source allowlist (`AllowedSources`), which drops and counts non-allowlisted datagrams before any parsing.  Skipping the firewall rule leaves integrity intact but exposes the socket to floods (kernel-buffer pressure can drop legitimate datagrams) and widens reachable surface.
@@ -555,6 +562,33 @@ Notes:
 - `172.16.0.0/12` includes Docker's own container networks; allowing it means containers on this host can send syslog too.  Decide deliberately.
 - The admin port needs no rule here: it binds to `127.0.0.1` on the host and is not reachable through the Docker forward path.
 - Host services that are not Docker-published (e.g., SSH) hit `INPUT` normally; ufw or plain nftables work fine for those.
+
+## Firewalling and securing PostgreSQL for satellites
+
+PostgreSQL has no published port by default.  When Windows satellites need it (D-0025), three controls are **required** before `5432/tcp` is published; none is optional:
+
+1. **Firewall.**  Docker bypasses the host firewall for published ports, so restrict `5432/tcp` in the `DOCKER-USER` chain to the satellite addresses (and any administration workstations), with the drop rule last:
+
+   ```bash
+   sudo iptables -I DOCKER-USER 1 -p tcp --dport 5432 -s 192.0.2.21 -j RETURN
+   sudo iptables -I DOCKER-USER 2 -p tcp --dport 5432 -s 192.0.2.22 -j RETURN
+   sudo iptables -I DOCKER-USER 3 -p tcp --dport 5432 -j DROP
+   sudo netfilter-persistent save
+   ```
+
+2. **Server TLS.**  Set `ssl = on` with `ssl_cert_file` and `ssl_key_file` on the PostgreSQL server, using a certificate whose name matches what the satellites connect to.  Satellites connect with `SslMode` `VerifyFull` (D-0062).
+3. **`hostssl`-only `pg_hba.conf` lines for satellite roles.**  Allow each `viegard_sat_` role with `hostssl ... scram-sha-256` from its own address and add a `hostnossl ... reject` line for the same role.  Do not add `host` (any-transport) lines for satellite roles.
+
+The full procedure, the `pg_hba.conf` lines, and the satellite-side installer options are in [satellite-windows.md](satellite-windows.md).
+
+### Database connection TLS settings
+
+Setting | Default | Meaning
+--------|---------|--------
+`Viegard__Database__SslMode` | unset | One of `Disable`, `Allow`, `Prefer`, `Require`, `VerifyCA`, `VerifyFull`.  When unset: `Prefer` for loopback hosts and the compose service name `viegard-db`, otherwise `VerifyFull`.  `Disable`, `Allow`, and `Prefer` are rejected at startup for any other host.
+`Viegard__Database__RootCertificate` | unset | Path to a PEM root certificate used to validate the server certificate.  Requires `VerifyCA` or `VerifyFull`.
+
+The default Docker Compose example sets `Viegard__Database__SslMode: Disable` on the pipeline and admin containers, because they reach the `viegard-db` container over the private compose network and the traffic does not leave the host.  If you point the pipeline or admin at a database on another host, remove that line (or choose `VerifyFull`), enable server TLS, and set `Viegard__Database__RootCertificate` when the server certificate does not chain to a root the container trusts.  The unset default fails closed: a remote host without TLS or a matching certificate cannot connect.
 
 ## Operational notes
 

@@ -46,32 +46,33 @@ public sealed class HostUpgradeCommandStoreTests
     }
 
     [Fact]
-    public async Task In_memory_store_lists_default_target_then_distinct_recent_targets()
+    public async Task In_memory_store_supersedes_pending_commands_for_a_retired_target_only()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 9, 16, 22, 0, 0, TimeSpan.Zero));
         var store = new InMemoryHostUpgradeCommandStore(time);
 
-        var firstSatellite = await store.RequestAsync("sat-a", "hannah");
-        var firstClaim = await store.ClaimNextPendingAsync("sat-a");
-        Assert.NotNull(firstClaim);
-        await store.CompleteAsync(firstSatellite.Id, succeeded: true, detail: "ok");
+        var retired = await store.RequestAsync("sat-a", "hannah");
+        var other = await store.RequestAsync("sat-b", "hannah");
+        var running = await store.RequestAsync("sat-c", "hannah");
+        Assert.NotNull(await store.ClaimNextPendingAsync("sat-c"));
 
-        time.Advance(HostUpgradeCommandPolicy.Cooldown.Add(TimeSpan.FromSeconds(1)));
-        var secondSatellite = await store.RequestAsync("sat-b", "hannah");
-        var secondClaim = await store.ClaimNextPendingAsync("sat-b");
-        Assert.NotNull(secondClaim);
-        await store.CompleteAsync(secondSatellite.Id, succeeded: true, detail: "ok");
+        Assert.Equal(1, await store.SupersedePendingAsync("sat-a", "retired"));
+        Assert.Equal(0, await store.SupersedePendingAsync("sat-c", "retired"));
 
-        time.Advance(HostUpgradeCommandPolicy.Cooldown.Add(TimeSpan.FromSeconds(1)));
-        await store.RequestAsync("sat-a", "hannah");
+        var commands = await store.ListRecentAsync();
+        var supersededCommand = Assert.Single(commands, command => command.Id == retired.Id);
+        Assert.Equal(HostUpgradeCommandStatus.Superseded, supersededCommand.Status);
+        Assert.Equal("retired", supersededCommand.Detail);
+        Assert.Equal(HostUpgradeCommandStatus.Pending, Assert.Single(commands, command => command.Id == other.Id).Status);
+        Assert.Equal(HostUpgradeCommandStatus.Running, Assert.Single(commands, command => command.Id == running.Id).Status);
 
-        var targets = await store.ListTargetsAsync();
-
-        Assert.Equal(["vm", "sat-a", "sat-b"], targets);
+        // A superseded command neither blocks nor delays a later request,
+        // so a satellite that is added again can be upgraded at once.
+        Assert.Equal(HostUpgradeCommandStatus.Pending, (await store.RequestAsync("sat-a", "hannah")).Status);
     }
 
     [Fact]
-    public void Known_target_list_unions_registry_history_and_default()
+    public void Known_target_list_unions_registry_and_default_without_command_history()
     {
         var registrations = new[]
         {
@@ -80,11 +81,9 @@ public sealed class HostUpgradeCommandStoreTests
             Registration("satellite-b", upgradeTarget: "sat-b"),
         };
 
-        var targets = HostUpgradeTargetList.BuildKnownTargets(
-            ["vm", "sat-b", "sat-c"],
-            registrations);
+        var targets = HostUpgradeTargetList.BuildKnownTargets(registrations);
 
-        Assert.Equal(["vm", "sat-a", "sat-b", "sat-c"], targets);
+        Assert.Equal(["vm", "sat-a", "sat-b"], targets);
     }
 
     [Fact]

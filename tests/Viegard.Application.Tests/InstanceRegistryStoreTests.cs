@@ -49,6 +49,19 @@ public sealed class InstanceRegistryStoreTests
         Assert.Equal(["admin", "pipeline-1"], remaining.Select(r => r.InstanceId).ToArray());
     }
 
+    [Fact]
+    public async Task In_memory_store_deletes_rows_by_upgrade_target()
+    {
+        var store = new InMemoryInstanceRegistryStore();
+        var now = new DateTimeOffset(2026, 9, 16, 14, 0, 0, TimeSpan.Zero);
+        await store.UpsertAsync(Registration("mdaemon-a", "1.0.0", now) with { UpgradeTarget = "sat-a" });
+        await store.UpsertAsync(Registration("mdaemon-b", "1.0.0", now) with { UpgradeTarget = "sat-b" });
+
+        Assert.Equal(1, await store.DeleteByUpgradeTargetAsync("sat-a"));
+        Assert.Equal(0, await store.DeleteByUpgradeTargetAsync("sat-a"));
+        Assert.Equal(["mdaemon-b"], (await store.ListAsync()).Select(r => r.InstanceId).ToArray());
+    }
+
     private static InstanceRegistration Registration(string instanceId, string version, DateTimeOffset now) => new()
     {
         InstanceId = instanceId,

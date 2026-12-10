@@ -837,6 +837,8 @@ public static class AdminConfigurationEndpoints
         HttpContext context,
         IAntiforgery antiforgery,
         ISatelliteRoleStore satelliteRoles,
+        IInstanceRegistryStore instanceRegistry,
+        IHostUpgradeCommandStore hostUpgrades,
         IAdminUserStore users,
         IAdminSessionStore sessions,
         AdminAuthAuditor authAuditor,
@@ -857,11 +859,23 @@ public static class AdminConfigurationEndpoints
         try
         {
             await satelliteRoles.RevokeAsync(normalized.SatelliteName, context.RequestAborted).ConfigureAwait(false);
+
+            // The satellite name is also its upgrade target.  Retiring the
+            // registry row and the unclaimed commands keeps it out of the
+            // upgrade list; telemetry and finished command history stay.
+            var registryRows = await instanceRegistry
+                .DeleteByUpgradeTargetAsync(normalized.SatelliteName, context.RequestAborted)
+                .ConfigureAwait(false);
+            var supersededCommands = await hostUpgrades
+                .SupersedePendingAsync(normalized.SatelliteName, "Satellite role revoked before the command was claimed.", context.RequestAborted)
+                .ConfigureAwait(false);
             await configAuditor.RecordSatelliteRoleWriteAsync(
                 "SatelliteRoleRevoked",
                 gate.User!.Username,
                 normalized.RoleName,
-                "DROP OWNED BY and DROP ROLE executed; grants revoked.",
+                string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"DROP OWNED BY and DROP ROLE executed; grants revoked; {registryRows} registry row(s) removed; {supersededCommands} pending upgrade command(s) superseded."),
                 context.RequestAborted).ConfigureAwait(false);
             return Redirect(SatellitesConfigurationPath, status: $"Satellite role {normalized.RoleName} revoked.");
         }
@@ -1264,11 +1278,10 @@ public static class AdminConfigurationEndpoints
             return Redirect(UpgradesConfigurationPath, error: "Step-up verification is required before requesting host upgrades.");
         }
 
-        // The same known-target list the dropdown offers: instance-registry
-        // upgrade targets plus command history plus the default target.
-        var commandTargets = await hostUpgrades.ListTargetsAsync(cancellationToken: context.RequestAborted).ConfigureAwait(false);
+        // The same known-target list the dropdown offers: the default target
+        // plus the upgrade target of each registered instance.
         var registrations = await instanceRegistry.ListAsync(context.RequestAborted).ConfigureAwait(false);
-        var targets = HostUpgradeTargetList.BuildKnownTargets(commandTargets, registrations);
+        var targets = HostUpgradeTargetList.BuildKnownTargets(registrations);
 
         var queued = new List<string>();
         var skipped = new List<string>();

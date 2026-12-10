@@ -210,6 +210,7 @@ public sealed class QueueStatusPayloadTests
                 Snapshot(instance: "pipeline-1", depth: 0, captured: Now.AddSeconds(-5)),
                 Snapshot(instance: "satellite-1", depth: 0, captured: Now.AddSeconds(-61)),
             ],
+            [],
             Now);
 
         Assert.Equal(("status-dot-red", "Alert"), status);
@@ -219,9 +220,31 @@ public sealed class QueueStatusPayloadTests
                 Snapshot(instance: "pipeline-1", depth: 150, captured: Now.AddSeconds(-5)),
                 Snapshot(instance: "satellite-1", depth: 0, captured: Now.AddSeconds(-40)),
             ],
+            [],
             Now);
 
         Assert.Equal(("status-dot-amber", "Degraded"), amber);
+    }
+
+    [Fact]
+    public void Build_hides_unregistered_instances_whose_telemetry_is_older_than_the_registry_retention()
+    {
+        var retired = Snapshot(instance: "retired-1", captured: Now - AdminInstanceRegistrationService.StaleRowAge.Add(TimeSpan.FromMinutes(1)));
+        var stoppedRecently = Snapshot(instance: "stopped-1", captured: Now.AddHours(-2));
+        var registeredButSilent = Snapshot(instance: "registered-1", captured: Now.AddDays(-3));
+        var registration = Registration("registered-1", "1.0.0+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Now.AddDays(-4), Now.AddDays(-3));
+
+        var view = QueueStatusView.Build(
+            [Snapshot(instance: "pipeline-1"), retired, stoppedRecently, registeredButSilent],
+            [registration],
+            Now);
+
+        Assert.Equal(
+            ["pipeline-1", "registered-1", "stopped-1"],
+            view.Instances.Select(row => row.InstanceId).Order(StringComparer.Ordinal).ToArray());
+
+        var withoutRetired = QueueStatusBadge.Summarize([Snapshot(instance: "pipeline-1"), retired], [], Now);
+        Assert.Equal(("status-dot-green", "Healthy"), withoutRetired);
     }
 
     [Fact]

@@ -64,4 +64,14 @@ public sealed class PostgresInstanceRegistryStore(IDbContextFactory<ViegardDbCon
             .ExecuteDeleteAsync(cancellationToken)
             .ConfigureAwait(false);
     }
+
+    public async Task<int> DeleteByUpgradeTargetAsync(string upgradeTarget, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(upgradeTarget);
+        await using var db = await factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.InstanceRegistry
+            .Where(r => r.UpgradeTarget == upgradeTarget)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
 }

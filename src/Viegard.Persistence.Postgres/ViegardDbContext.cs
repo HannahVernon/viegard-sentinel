@@ -245,7 +245,7 @@ public sealed partial class ViegardDbContext(DbContextOptions<ViegardDbContext> 
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.Timestamp);
             entity.HasIndex(e => e.SourceId);
-            entity.HasIndex(e => new { e.Stage, e.Id }).IsDescending(false, true);
+            entity.HasIndex(e => new { e.Stage, e.Id });
             entity.HasOne<SourceRow>().WithMany().HasForeignKey(e => e.SourceId).OnDelete(DeleteBehavior.Restrict);
             entity.Property(e => e.DetailJson).HasColumnType("jsonb");
         });

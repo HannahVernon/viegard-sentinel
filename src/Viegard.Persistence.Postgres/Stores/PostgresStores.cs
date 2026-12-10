@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -1080,7 +1082,7 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
     {
         var safePageSize = PostgresPaging.SafePageSize(pageSize);
         await using var db = await factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        PostgresPaging.ApplySearchTimeout(db, filter?.Text);
+        PostgresPaging.ApplyAuditTimeout(db);
         var take = safePageSize + 1;
         var rows = await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, beforeId, seekAfterId: null, limit: take))
             .AsNoTracking()
@@ -1103,8 +1105,7 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
         var totalCount = await CountAuditAsync(db, filter, sort, cancellationToken).ConfigureAwait(false);
         var preceding = items.Count == 0
             ? 0
-            : await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: items[0].Id, limit: null))
-                .LongCountAsync(cancellationToken)
+            : await CountQueryAsync(db, BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: items[0].Id, limit: null), cancellationToken)
                 .ConfigureAwait(false);
         return new KeysetPage<AuditRecord>(items, nextCursor, totalCount, preceding);
     }
@@ -1118,7 +1119,7 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
     {
         var safePageSize = PostgresPaging.SafePageSize(pageSize);
         await using var db = await factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        PostgresPaging.ApplySearchTimeout(db, filter?.Text);
+        PostgresPaging.ApplyAuditTimeout(db);
         var totalCount = await CountAuditAsync(db, filter, sort, cancellationToken).ConfigureAwait(false);
         var offset = PostgresPaging.BoundaryOffset(pageNumber, safePageSize, totalCount);
         return offset is null
@@ -1129,9 +1130,9 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
     }
 
     // An exact COUNT(*) over a large audit table exceeds the command timeout
-    // (54 million rows took longer than 30 seconds), so an unfiltered list
-    // uses the planner's row estimate.  The page indicator is then approximate;
-    // filtered lists and small tables keep the exact count.
+    // (54 million rows took longer than 30 seconds), so a count that the
+    // planner expects to be large uses the planner's row estimate instead.
+    // The page indicator is then approximate; small results keep the exact count.
     private static async ValueTask<long> CountAuditAsync(
         ViegardDbContext db,
         AuditListFilter? filter,
@@ -1147,7 +1148,19 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
             }
         }
 
-        return await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null))
+        return await CountQueryAsync(db, BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async ValueTask<long> CountQueryAsync(ViegardDbContext db, FormattableString query, CancellationToken cancellationToken)
+    {
+        var estimate = await PostgresPaging.EstimateQueryRowsAsync(db, query, cancellationToken).ConfigureAwait(false);
+        if (estimate is { } rows)
+        {
+            return rows;
+        }
+
+        return await db.AuditRecords.FromSqlInterpolated(query)
             .LongCountAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -2068,6 +2081,56 @@ internal static class PostgresPaging
         if (!string.IsNullOrEmpty(filterText))
         {
             db.Database.SetCommandTimeout(TimeSpan.FromSeconds(60));
+        }
+    }
+
+    /// <summary>
+    /// The audit table can hold hundreds of millions of rows, so page jumps
+    /// (a large OFFSET) and sorts that no index serves need more than the
+    /// default 30 seconds.
+    /// </summary>
+    public static void ApplyAuditTimeout(ViegardDbContext db) =>
+        db.Database.SetCommandTimeout(TimeSpan.FromSeconds(120));
+
+    /// <summary>
+    /// Row count the planner expects for a query, from EXPLAIN (planning only,
+    /// nothing runs), or null when the estimate is small enough that an exact
+    /// count is cheap.
+    /// </summary>
+    public static async ValueTask<long?> EstimateQueryRowsAsync(ViegardDbContext db, FormattableString query, CancellationToken cancellationToken)
+    {
+        var connection = db.Database.GetDbConnection();
+        var wasClosed = connection.State != System.Data.ConnectionState.Open;
+        if (wasClosed)
+        {
+            await db.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await using var command = (NpgsqlCommand)connection.CreateCommand();
+            command.CommandText = "EXPLAIN (FORMAT JSON) " + Regex.Replace(query.Format, @"\{(\d+)\}", m => "$" + (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) + 1).ToString(CultureInfo.InvariantCulture));
+            foreach (var argument in query.GetArguments())
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = argument ?? DBNull.Value });
+            }
+
+            var json = (string?)await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            if (json is null)
+            {
+                return null;
+            }
+
+            using var document = JsonDocument.Parse(json);
+            var rows = document.RootElement[0].GetProperty("Plan").GetProperty("Plan Rows").GetInt64();
+            return rows >= EstimateThreshold ? rows : null;
+        }
+        finally
+        {
+            if (wasClosed)
+            {
+                await db.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
         }
     }
 

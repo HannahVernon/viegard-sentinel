@@ -147,6 +147,7 @@ builder.Services.AddSingleton<TotpService>();
 builder.Services.AddSingleton<RecoveryCodeService>();
 builder.Services.AddSingleton<AdminPasswordService>();
 builder.Services.AddSingleton<PendingTwoFactorCookie>();
+builder.Services.AddSingleton<TotpSetupCookie>();
 builder.Services.AddSingleton<RecoveryCodesCookie>();
 builder.Services.AddSingleton<NewAppPasswordCookie>();
 builder.Services.AddSingleton<WebAuthnStateCookie>();
@@ -157,6 +158,7 @@ builder.Services.AddSingleton<AdminConfigAuditor>();
 builder.Services.AddSingleton<SatelliteRoleCredentialCookie>();
 builder.Services.AddScoped<AdminCookieAuthenticationEvents>();
 builder.Services.AddSingleton<IRouterCredentialProtector, AesGcmRouterCredentialProtector>();
+builder.Services.AddSingleton<ISecondFactorSecretProtector, AesGcmSecondFactorSecretProtector>();
 builder.Services.AddSingleton<RouterCertificateFetcher>();
 builder.Services.AddSingleton<RouterConnectivityTester>();
 builder.Services.AddSingleton<DecisionTargetResolver>();
@@ -333,6 +335,7 @@ switch (persistenceProvider)
 builder.Services.AddHostedService<AdminInstanceRegistrationService>();
 builder.Services.AddHostedService<AdminLocalModelAdvisorRefreshWorker>();
 builder.Services.AddHostedService<AdminSessionSecurityRefreshWorker>();
+builder.Services.AddHostedService<Viegard.AdminApi.Configuration.RouterCredentialReprotectService>();
 
 var app = builder.Build();
 

@@ -77,6 +77,9 @@ public static class AdminConfigurationEndpoints
         app.MapPost("/configuration/satellites/rotate", RotateSatellitePasswordAsync)
             .RequireAuthorization()
             .RequireRateLimiting("auth");
+        app.MapPost("/configuration/satellites/regrant", ReapplySatelliteGrantsAsync)
+            .RequireAuthorization()
+            .RequireRateLimiting("auth");
         app.MapPost("/configuration/satellites/revoke", RevokeSatelliteAsync)
             .RequireAuthorization()
             .RequireRateLimiting("auth");
@@ -792,6 +795,44 @@ public static class AdminConfigurationEndpoints
         }
     }
 
+    internal static async Task<IResult> ReapplySatelliteGrantsAsync(
+        HttpContext context,
+        IAntiforgery antiforgery,
+        ISatelliteRoleStore satelliteRoles,
+        IAdminUserStore users,
+        IAdminSessionStore sessions,
+        AdminAuthAuditor authAuditor,
+        AdminConfigAuditor configAuditor)
+    {
+        var form = await ReadFormAsync(context, antiforgery).ConfigureAwait(false);
+        var gate = await RequireSatelliteStepUpAsync(context, users, sessions, authAuditor).ConfigureAwait(false);
+        if (gate.Failure is not null)
+        {
+            return gate.Failure;
+        }
+
+        if (!SatelliteRoleName.TryNormalize(form["name"].ToString(), out var normalized, out var error))
+        {
+            return Redirect(SatellitesConfigurationPath, error: error);
+        }
+
+        try
+        {
+            var summary = await satelliteRoles.ReapplyGrantsAsync(normalized.SatelliteName, context.RequestAborted).ConfigureAwait(false);
+            await configAuditor.RecordSatelliteRoleWriteAsync(
+                "SatelliteRoleGrantsReapplied",
+                gate.User!.Username,
+                normalized.RoleName,
+                summary,
+                context.RequestAborted).ConfigureAwait(false);
+            return Redirect(SatellitesConfigurationPath, status: $"Grants re-applied for {normalized.RoleName}.");
+        }
+        catch (SatelliteRoleStoreException ex)
+        {
+            return Redirect(SatellitesConfigurationPath, error: ex.Message);
+        }
+    }
+
     internal static async Task<IResult> RevokeSatelliteAsync(
         HttpContext context,
         IAntiforgery antiforgery,
@@ -855,7 +896,7 @@ public static class AdminConfigurationEndpoints
         string passwordCiphertext;
         try
         {
-            passwordCiphertext = protector.Protect(router.Id, password!);
+            passwordCiphertext = protector.Protect(router, password!);
         }
         catch (RouterCredentialProtectionException ex)
         {
@@ -910,12 +951,22 @@ public static class AdminConfigurationEndpoints
             return Redirect(RouterEditPath(id), error: error);
         }
 
+        var credentialTargetChanged = !string.Equals(before.BaseUrl, router.BaseUrl, StringComparison.Ordinal)
+            || !string.Equals(before.Username, router.Username, StringComparison.Ordinal)
+            || before.TransportMode != router.TransportMode;
+        if (password is null && credentialTargetChanged)
+        {
+            return Redirect(
+                RouterEditPath(id),
+                error: "Changing the base URL, username, or transport mode requires re-entering the router password, because the stored credential is bound to those values.");
+        }
+
         string? passwordCiphertext = null;
         if (password is not null)
         {
             try
             {
-                passwordCiphertext = protector.Protect(router.Id, password);
+                passwordCiphertext = protector.Protect(router, password);
             }
             catch (RouterCredentialProtectionException ex)
             {
@@ -1556,6 +1607,8 @@ public static class AdminConfigurationEndpoints
         IDohBlocklistSettingsStore dohSettings,
         IDohProbeTrigger probeTrigger,
         IAdminUserStore users,
+        IAdminSessionStore sessions,
+        AdminAuthAuditor authAuditor,
         AdminConfigAuditor configAuditor)
     {
         await ReadFormAsync(context, antiforgery).ConfigureAwait(false);
@@ -1563,6 +1616,17 @@ public static class AdminConfigurationEndpoints
         if (user is null)
         {
             return Results.Redirect("/login");
+        }
+
+        if (!await AdminStepUpGate.HasRecentStepUpAsync(context, sessions).ConfigureAwait(false))
+        {
+            await authAuditor.RecordAsync(
+                AdminAuthEventKind.StepUpFailed,
+                user.Username,
+                context,
+                enqueueForCorrelation: true,
+                cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            return Redirect(DohBlocklistSettingsConfigurationPath, error: "Step-up verification is required before requesting a DoH probe.");
         }
 
         var settings = await dohSettings.GetAsync(context.RequestAborted).ConfigureAwait(false);

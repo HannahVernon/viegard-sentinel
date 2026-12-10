@@ -52,31 +52,32 @@ public sealed class InMemoryHostUpgradeCommandStore(TimeProvider? timeProvider =
         }
     }
 
-    public ValueTask<IReadOnlyList<string>> ListTargetsAsync(
-        int limit = HostUpgradeCommandPolicy.DefaultRecentLimit,
+    public ValueTask<int> SupersedePendingAsync(
+        string target,
+        string detail,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var safeLimit = Math.Clamp(limit, 1, HostUpgradeCommandPolicy.MaxRecentLimit);
+        var normalizedTarget = HostUpgradeCommandPolicy.NormalizeTarget(target);
 
         lock (_sync)
         {
-            var targets = new List<string> { HostUpgradeCommandPolicy.DefaultTarget };
-            targets.AddRange(
-                _commands
-                    .Where(command => command.Target != HostUpgradeCommandPolicy.DefaultTarget)
-                    .GroupBy(command => command.Target, StringComparer.Ordinal)
-                    .Select(group => new
+            var changed = 0;
+            for (var index = 0; index < _commands.Count; index++)
+            {
+                if (_commands[index].Target == normalizedTarget
+                    && _commands[index].Status == HostUpgradeCommandStatus.Pending)
+                {
+                    _commands[index] = _commands[index] with
                     {
-                        Target = group.Key,
-                        LatestRequestedAt = group.Max(command => command.RequestedAt),
-                    })
-                    .OrderByDescending(item => item.LatestRequestedAt)
-                    .ThenBy(item => item.Target, StringComparer.Ordinal)
-                    .Select(item => item.Target)
-                    .Take(safeLimit - 1));
+                        Status = HostUpgradeCommandStatus.Superseded,
+                        Detail = detail,
+                    };
+                    changed++;
+                }
+            }
 
-            return ValueTask.FromResult<IReadOnlyList<string>>(targets);
+            return ValueTask.FromResult(changed);
         }
     }
 

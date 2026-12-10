@@ -301,30 +301,25 @@ public sealed class PostgresIntegrationTests : IAsyncLifetime
     }
 
     [PostgresFact]
-    public async Task Host_upgrade_store_lists_default_target_then_distinct_recent_targets()
+    public async Task Host_upgrade_store_supersedes_pending_commands_for_one_target()
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 9, 16, 22, 0, 0, TimeSpan.Zero));
         var store = new PostgresHostUpgradeCommandStore(_dataSource!, time);
 
-        var firstSatellite = await store.RequestAsync("sat-a", "hannah");
-        Assert.NotNull(await store.ClaimNextPendingAsync("sat-a"));
-        await store.CompleteAsync(firstSatellite.Id, succeeded: true, detail: "ok");
+        var retired = await store.RequestAsync("sat-a", "hannah");
+        var other = await store.RequestAsync("sat-b", "hannah");
 
-        time.Advance(HostUpgradeCommandPolicy.Cooldown.Add(TimeSpan.FromSeconds(1)));
-        var secondSatellite = await store.RequestAsync("sat-b", "hannah");
-        Assert.NotNull(await store.ClaimNextPendingAsync("sat-b"));
-        await store.CompleteAsync(secondSatellite.Id, succeeded: true, detail: "ok");
+        Assert.Equal(1, await store.SupersedePendingAsync("sat-a", "retired"));
+        Assert.Equal(0, await store.SupersedePendingAsync("sat-a", "retired"));
 
-        time.Advance(HostUpgradeCommandPolicy.Cooldown.Add(TimeSpan.FromSeconds(1)));
-        await store.RequestAsync("sat-a", "hannah");
-
-        var targets = await store.ListTargetsAsync();
-
-        Assert.Equal(["vm", "sat-a", "sat-b"], targets);
+        var commands = await store.ListRecentAsync();
+        Assert.Equal(HostUpgradeCommandStatus.Superseded, Assert.Single(commands, c => c.Id == retired.Id).Status);
+        Assert.Equal(HostUpgradeCommandStatus.Pending, Assert.Single(commands, c => c.Id == other.Id).Status);
+        Assert.Equal(HostUpgradeCommandStatus.Pending, (await store.RequestAsync("sat-a", "hannah")).Status);
     }
 
     [PostgresFact]
-    public async Task Host_upgrade_known_targets_include_instance_registry_targets()
+    public async Task Host_upgrade_known_targets_come_from_instance_registry_only()
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 9, 16, 22, 0, 0, TimeSpan.Zero));
         var commandStore = new PostgresHostUpgradeCommandStore(_dataSource!, time);
@@ -339,11 +334,12 @@ public sealed class PostgresIntegrationTests : IAsyncLifetime
         Assert.NotNull(await commandStore.ClaimNextPendingAsync("sat-c"));
         await commandStore.CompleteAsync(requested.Id, succeeded: true, detail: "ok");
 
-        var targets = HostUpgradeTargetList.BuildKnownTargets(
-            await commandStore.ListTargetsAsync(),
-            await registry.ListAsync());
+        var targets = HostUpgradeTargetList.BuildKnownTargets(await registry.ListAsync());
 
-        Assert.Equal(["vm", "sat-a", "sat-b", "sat-c"], targets);
+        Assert.Equal(["vm", "sat-a", "sat-b"], targets);
+
+        Assert.Equal(1, await registry.DeleteByUpgradeTargetAsync("sat-a"));
+        Assert.Equal(["vm", "sat-b"], HostUpgradeTargetList.BuildKnownTargets(await registry.ListAsync()));
     }
 
     [PostgresFact]

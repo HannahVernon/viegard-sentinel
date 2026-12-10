@@ -1,5 +1,6 @@
 @inherits LayoutComponentBase
 @inject IQueueTelemetryStore QueueTelemetry
+@inject IInstanceRegistryStore InstanceRegistry
 @inject NavigationManager Navigation
 @inject UserDisplay Display
 
@@ -57,7 +58,8 @@
         await Display.InitializeAsync().ConfigureAwait(false);
         _refreshSeconds = Display.StatusRefreshSeconds;
         var snapshots = await QueueTelemetry.GetLatestAsync().ConfigureAwait(false);
-        (_statusCss, _statusLabel) = QueueStatusBadge.Summarize(snapshots, DateTimeOffset.UtcNow);
+        var registrations = await InstanceRegistry.ListAsync().ConfigureAwait(false);
+        (_statusCss, _statusLabel) = QueueStatusBadge.Summarize(snapshots, registrations, DateTimeOffset.UtcNow);
     }
 
     /// <summary>

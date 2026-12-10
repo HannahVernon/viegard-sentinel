@@ -12,8 +12,9 @@ public static class QueueStatusBadge
 {
     public static (string Css, string Label) Summarize(
         IReadOnlyList<QueueTelemetrySnapshot> snapshots,
+        IReadOnlyList<InstanceRegistration> registrations,
         DateTimeOffset now) =>
-        ToBadge(QueueStatusView.Build(snapshots, now).WorstLight);
+        ToBadge(QueueStatusView.Build(snapshots, registrations, now).WorstLight);
 
     public static (string Css, string Label) ToBadge(TrafficLight? light) =>
         light switch

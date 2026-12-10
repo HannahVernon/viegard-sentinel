@@ -577,8 +577,7 @@ namespace Viegard.Persistence.Postgres.Migrations
 
                     b.HasIndex("Timestamp");
 
-                    b.HasIndex("Stage", "Id")
-                        .IsDescending(false, true);
+                    b.HasIndex("Stage", "Id");
 
                     b.ToTable("audit_records", (string)null);
                 });

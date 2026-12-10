@@ -56,6 +56,11 @@ builder.Services
     .ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<Viegard.Application.Doh.DohBlocklistOptions>, Viegard.Application.Doh.DohBlocklistOptionsValidator>();
 builder.Services
+    .AddOptions<Viegard.Application.Feeds.FeedGuardOptions>()
+    .Bind(builder.Configuration.GetSection(Viegard.Application.Feeds.FeedGuardOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<Viegard.Application.Feeds.FeedGuardOptions>, Viegard.Application.Feeds.FeedGuardOptionsValidator>();
+builder.Services
     .AddOptions<LocalModelAdvisorOptions>()
     .Bind(builder.Configuration.GetSection(LocalModelAdvisorOptions.SectionName))
     .ValidateOnStart();
@@ -407,10 +412,15 @@ if (configuredRoles.Contains(RoleNames.Actions, StringComparer.OrdinalIgnoreCase
     builder.Services.AddSingleton<IActionProvider, MikroTikBanActionProvider>();
     builder.Services.AddHostedService<ActionWorker>();
     builder.Services.AddHostedService<BanReconciliationWorker>();
+    builder.Services.AddKeyedSingleton(
+        Viegard.Application.Feeds.FeedHttpClient.ServiceKey,
+        (sp, _) => Viegard.Application.Feeds.FeedHttpClient.Create(
+            sp.GetRequiredService<IOptions<Viegard.Application.Feeds.FeedGuardOptions>>().Value));
     builder.Services.AddHostedService<JetPackFeedFetchWorker>();
     builder.Services.AddHostedService<JetPackReconciliationWorker>();
     builder.Services.AddSingleton(new DohProbeHttpClient(new HttpClient(new HttpClientHandler
     {
+        AllowAutoRedirect = false,
         ServerCertificateCustomValidationCallback = static (_, _, _, _) => true,
     })));
     builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DohBlocklistSettingsRefreshWorker>());

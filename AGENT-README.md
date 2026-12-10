@@ -76,6 +76,7 @@ Phases 1-5 complete with provisional policy thresholds from D-0027 and determini
 
 ## Changes
 - 2026-10-23: Deployment docs (no code change).  `docs/deployment.md` gains "Source address seen through a Docker published port" (what the admin gate sees for a loopback-published port; gateway `/32` guidance; UNVERIFIED without a Docker host, tracked in TODO.md) and an "Updating safely" operator checklist.
+- 2026-12-11: Database TLS (D-0096).  `viegard-deploy.sh --db-tls` enables Postgres `ssl=on` via the generated overlay and a certbot hook.  Written without access to a real deployment; verify on the host.
 - 2026-12-10: Config backup and Audit count (D-0095).  The backup sidecar archives docker-compose.yml, docker-compose.generated.yml and .env nightly.  The unfiltered Audit list uses a planner row estimate (>= 100,000 rows) instead of COUNT(*).  Postgres integration tests were not run.
 - 2026-12-09: Retired satellites (D-0094).  Upgrade targets come from `vm` plus registry rows only; Revoke deletes the satellite's registry rows and supersedes its Pending upgrade commands; unregistered instances with telemetry older than 24 hours drop off the Instances table and the header badge.  `ListTargetsAsync` was removed.  Postgres integration tests for the new store methods were not run.
 - 2026-10-23: Build context exclusions (D-0093).  `.dockerignore` now also excludes `.env` files, `deploy/docker-compose.generated.yml`, `tests/` and `tools/`; `.build-commit` stays.  Dockerfile COPY paths were checked by reading only (no Docker build run).

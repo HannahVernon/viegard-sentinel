@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -1080,7 +1082,7 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
     {
         var safePageSize = PostgresPaging.SafePageSize(pageSize);
         await using var db = await factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        PostgresPaging.ApplySearchTimeout(db, filter?.Text);
+        PostgresPaging.ApplyAuditTimeout(db);
         var take = safePageSize + 1;
         var rows = await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, beforeId, seekAfterId: null, limit: take))
             .AsNoTracking()
@@ -1100,15 +1102,10 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
         }
 
         var nextCursor = rows.Count > safePageSize && items.Count > 0 ? items[^1].Id : (Guid?)null;
-        // COUNT(*) is acceptable for these operator-only admin lists at the
-        // expected scale, and keeps the page indicator honest.
-        var totalCount = await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null))
-            .LongCountAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var totalCount = await CountAuditAsync(db, filter, sort, cancellationToken).ConfigureAwait(false);
         var preceding = items.Count == 0
             ? 0
-            : await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: items[0].Id, limit: null))
-                .LongCountAsync(cancellationToken)
+            : await CountQueryAsync(db, BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: items[0].Id, limit: null), cancellationToken)
                 .ConfigureAwait(false);
         return new KeysetPage<AuditRecord>(items, nextCursor, totalCount, preceding);
     }
@@ -1122,16 +1119,50 @@ public sealed class PostgresAuditLedger(IDbContextFactory<ViegardDbContext> fact
     {
         var safePageSize = PostgresPaging.SafePageSize(pageSize);
         await using var db = await factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        PostgresPaging.ApplySearchTimeout(db, filter?.Text);
-        var totalCount = await db.AuditRecords.FromSqlInterpolated(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null))
-            .LongCountAsync(cancellationToken)
-            .ConfigureAwait(false);
+        PostgresPaging.ApplyAuditTimeout(db);
+        var totalCount = await CountAuditAsync(db, filter, sort, cancellationToken).ConfigureAwait(false);
         var offset = PostgresPaging.BoundaryOffset(pageNumber, safePageSize, totalCount);
         return offset is null
             ? null
             : await db.Database.SqlQuery<Guid>(BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null, boundaryOffset: offset.Value))
                 .FirstOrDefaultAsync(cancellationToken)
                 .ConfigureAwait(false);
+    }
+
+    // An exact COUNT(*) over a large audit table exceeds the command timeout
+    // (54 million rows took longer than 30 seconds), so a count that the
+    // planner expects to be large uses the planner's row estimate instead.
+    // The page indicator is then approximate; small results keep the exact count.
+    private static async ValueTask<long> CountAuditAsync(
+        ViegardDbContext db,
+        AuditListFilter? filter,
+        ListSort<AuditSortColumn>? sort,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(filter?.Text) && filter?.Stage is null)
+        {
+            var estimate = await PostgresPaging.EstimateRowCountAsync(db, "audit_records", cancellationToken).ConfigureAwait(false);
+            if (estimate is { } rows)
+            {
+                return rows;
+            }
+        }
+
+        return await CountQueryAsync(db, BuildAuditQuery(filter, sort, seekBeforeId: null, seekAfterId: null, limit: null), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async ValueTask<long> CountQueryAsync(ViegardDbContext db, FormattableString query, CancellationToken cancellationToken)
+    {
+        var estimate = await PostgresPaging.EstimateQueryRowsAsync(db, query, cancellationToken).ConfigureAwait(false);
+        if (estimate is { } rows)
+        {
+            return rows;
+        }
+
+        return await db.AuditRecords.FromSqlInterpolated(query)
+            .LongCountAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static readonly Func<int, string>[] AuditSearchClauses =
@@ -2051,6 +2082,72 @@ internal static class PostgresPaging
         {
             db.Database.SetCommandTimeout(TimeSpan.FromSeconds(60));
         }
+    }
+
+    /// <summary>
+    /// The audit table can hold hundreds of millions of rows, so page jumps
+    /// (a large OFFSET) and sorts that no index serves need more than the
+    /// default 30 seconds.
+    /// </summary>
+    public static void ApplyAuditTimeout(ViegardDbContext db) =>
+        db.Database.SetCommandTimeout(TimeSpan.FromSeconds(120));
+
+    /// <summary>
+    /// Row count the planner expects for a query, from EXPLAIN (planning only,
+    /// nothing runs), or null when the estimate is small enough that an exact
+    /// count is cheap.
+    /// </summary>
+    public static async ValueTask<long?> EstimateQueryRowsAsync(ViegardDbContext db, FormattableString query, CancellationToken cancellationToken)
+    {
+        var connection = db.Database.GetDbConnection();
+        var wasClosed = connection.State != System.Data.ConnectionState.Open;
+        if (wasClosed)
+        {
+            await db.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await using var command = (NpgsqlCommand)connection.CreateCommand();
+            command.CommandText = "EXPLAIN (FORMAT JSON) " + Regex.Replace(query.Format, @"\{(\d+)\}", m => "$" + (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) + 1).ToString(CultureInfo.InvariantCulture));
+            foreach (var argument in query.GetArguments())
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = argument ?? DBNull.Value });
+            }
+
+            var json = (string?)await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            if (json is null)
+            {
+                return null;
+            }
+
+            using var document = JsonDocument.Parse(json);
+            var rows = document.RootElement[0].GetProperty("Plan").GetProperty("Plan Rows").GetInt64();
+            return rows >= EstimateThreshold ? rows : null;
+        }
+        finally
+        {
+            if (wasClosed)
+            {
+                await db.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>Below this the planner estimate may be stale, and an exact count is cheap.</summary>
+    private const long EstimateThreshold = 100_000;
+
+    /// <summary>
+    /// Planner row estimate for a table, or null when the table is small or
+    /// has not been analyzed so the caller should count exactly.
+    /// </summary>
+    public static async ValueTask<long?> EstimateRowCountAsync(ViegardDbContext db, string tableName, CancellationToken cancellationToken)
+    {
+        var estimate = await db.Database
+            .SqlQuery<long>($"SELECT GREATEST(c.reltuples, 0)::bigint AS \"Value\" FROM pg_class c WHERE c.oid = to_regclass({tableName})")
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return estimate >= EstimateThreshold ? estimate : null;
     }
 
     public static long? BoundaryOffset(int pageNumber, int pageSize, long totalCount)

@@ -88,6 +88,18 @@
 #                     so automation never bans them.  When syslog is enabled
 #                     and this is omitted, an interactive run prompts for
 #                     them; with --yes it only prints a warning.
+#   --db-tls          Turns on PostgreSQL server TLS (ssl=on) for the viegard-db
+#                     service, needed by Windows satellites (SslMode
+#                     VerifyFull, D-0062).  Uses the admin certificate
+#                     (deploy/certs/admin.crt and admin.key), so the certificate
+#                     must name the host the satellites connect to.  Copies the
+#                     PEMs to deploy/certs/pg owned by the postgres user,
+#                     writes the ssl settings into the generated compose file,
+#                     and adds a certbot hook that re-copies the certificate and
+#                     restarts viegard-db after each renewal.  upgrade re-syncs
+#                     the copy and restarts viegard-db when it changed.  Does not
+#                     publish 5432, change the firewall, or edit pg_hba.conf
+#                     (docs/deployment.md, D-0096).
 #
 # install-agent options:
 #   --agent-deploy-dir <path>
@@ -121,6 +133,9 @@ ENABLE_RETENTION=0
 ENABLE_SYSLOG=0
 SYSLOG_SOURCES=""
 PROTECTED_CIDRS=""
+DB_TLS=0
+DB_CERT_CHANGED=0
+POSTGRES_UID=999   # 'postgres' user in the postgres:17 image; must own the TLS key
 ASSUME_YES=0
 FORCE=0
 AGENT_DEPLOY_DIR=""
@@ -332,6 +347,7 @@ while [ $# -gt 0 ]; do
         --enable-syslog)    ENABLE_SYSLOG=1; shift ;;
         --syslog-sources)   SYSLOG_SOURCES="$2"; shift 2 ;;
         --protected-cidrs)  PROTECTED_CIDRS="$2"; shift 2 ;;
+        --db-tls)           DB_TLS=1; shift ;;
         --agent-deploy-dir) AGENT_DEPLOY_DIR="$2"; shift 2 ;;
         --agent-target)     AGENT_TARGET="$2"; shift 2 ;;
         --agent-schema)     AGENT_SCHEMA="$2"; shift 2 ;;
@@ -581,6 +597,7 @@ cmd_install() {
         [ "$ENABLE_SYSLOG" -eq 1 ] && [ -z "$SYSLOG_SOURCES" ] && die "--enable-syslog requires --syslog-sources (the allowlist is fail-closed)."
         prompt_protected_cidrs
         validate_protected_cidrs
+        prepare_db_tls
         generate_compose_fragment
     fi
     start_stack
@@ -593,7 +610,60 @@ cmd_install() {
 # -------------------------------------------------------------- configure --
 
 any_configure_flags() {
-    [ -n "$DOMAIN" ] || [ -n "$ALLOWED_SOURCES" ] || [ "$ENABLE_RETENTION" -eq 1 ] || [ "$ENABLE_SYSLOG" -eq 1 ] || [ -n "$PROTECTED_CIDRS" ]
+    [ -n "$DOMAIN" ] || [ -n "$ALLOWED_SOURCES" ] || [ "$ENABLE_RETENTION" -eq 1 ] || [ "$ENABLE_SYSLOG" -eq 1 ] || [ -n "$PROTECTED_CIDRS" ] || [ "$DB_TLS" -eq 1 ]
+}
+
+db_tls_enabled() {
+    grep -qs 'ssl=on' "$(compose_dir)/docker-compose.generated.yml"
+}
+
+# Copies the admin certificate for the postgres user.  Postgres refuses a key
+# that another user can read, and it runs as a different UID than the admin.
+# Sets DB_CERT_CHANGED=1 when the copy changed.
+sync_db_tls_certs() {
+    local d src dst; d="$(compose_dir)"; src="$d/certs"; dst="$d/certs/pg"
+    [ -f "$src/admin.crt" ] && [ -f "$src/admin.key" ] \
+        || die "Database TLS needs $src/admin.crt and admin.key (install --domain --email, or place the PEMs manually)."
+    mkdir -p "$dst"
+    chmod 755 "$dst"
+    if cmp -s "$src/admin.crt" "$dst/server.crt" && cmp -s "$src/admin.key" "$dst/server.key"; then
+        return 0
+    fi
+    install -m 644 -o "$POSTGRES_UID" -g "$POSTGRES_UID" "$src/admin.crt" "$dst/server.crt"
+    install -m 600 -o "$POSTGRES_UID" -g "$POSTGRES_UID" "$src/admin.key" "$dst/server.key"
+    DB_CERT_CHANGED=1
+    log "Copied the certificate to $dst for PostgreSQL."
+}
+
+# Runs after the admin copy hook (certbot runs hooks in name order).
+ensure_db_tls_renewal_hook() {
+    local d hook; d="$(compose_dir)"
+    hook=/etc/letsencrypt/renewal-hooks/deploy/zviegard-db-tls.sh
+    if [ ! -d "$(dirname "$hook")" ]; then
+        warn "No certbot hook directory; renewed certificates reach PostgreSQL at the next 'upgrade' or 'configure --db-tls'."
+        return 0
+    fi
+    if [ -f "$hook" ]; then
+        log "Certbot database TLS hook already exists; keeping it."
+        return 0
+    fi
+    log "Writing certbot deploy hook $hook..."
+    cat > "$hook" <<HOOK
+#!/bin/sh
+set -e
+S=$d/certs
+T=$d/certs/pg
+mkdir -p "\$T"
+install -m 644 -o $POSTGRES_UID -g $POSTGRES_UID "\$S/admin.crt" "\$T/server.crt"
+install -m 600 -o $POSTGRES_UID -g $POSTGRES_UID "\$S/admin.key" "\$T/server.key"
+cd $d && docker compose restart viegard-db
+HOOK
+}
+
+prepare_db_tls() {
+    [ "$DB_TLS" -eq 1 ] || return 0
+    sync_db_tls_certs
+    ensure_db_tls_renewal_hook
 }
 
 # Accepts a literal IPv4/IPv6 address or CIDR; rejects a /0 prefix and anything else.
@@ -733,6 +803,25 @@ SYSLOGPORT
         fi
     fi
 
+    if [ "$DB_TLS" -eq 1 ]; then
+        # The postgres image runs 'postgres' by default; this command only adds
+        # the ssl settings.  If your docker-compose.yml declares its own command
+        # for viegard-db, that one replaces this and must carry the same flags.
+        cat >> "$tmp" <<'DBTLS'
+  viegard-db:
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/var/lib/postgresql/certs/server.crt
+      - -c
+      - ssl_key_file=/var/lib/postgresql/certs/server.key
+    volumes:
+      - ./certs/pg:/var/lib/postgresql/certs:ro
+DBTLS
+    fi
+
     mv "$tmp" "$out"
     log "Wrote $out."
 
@@ -769,8 +858,10 @@ cmd_configure() {
     fi
     prompt_protected_cidrs
     validate_protected_cidrs
+    prepare_db_tls
     generate_compose_fragment
     log "Apply with: cd $d && docker compose up -d"
+    [ "$DB_TLS" -eq 1 ] && log "Database TLS needs a viegard-db restart: docker compose up -d recreates it when its definition changed, or run docker compose restart viegard-db."
 }
 
 # ---------------------------------------------------------------- upgrade --
@@ -793,6 +884,13 @@ cmd_upgrade() {
     after="$(git -C "$DIR" rev-parse HEAD)"
     ensure_router_credentials_key_secret
     require_declared_roles
+    if db_tls_enabled; then
+        sync_db_tls_certs
+        if [ "$DB_CERT_CHANGED" -eq 1 ]; then
+            log "Restarting viegard-db to load the renewed certificate..."
+            (cd "$d" && docker compose restart viegard-db)
+        fi
+    fi
     deployed="$(read_deployed_commit)"
 
     marker_matches=0
@@ -1023,6 +1121,14 @@ cmd_status() {
     fi
     if [ -f "$d/certs/admin.crt" ]; then
         log "Admin certificate: $(openssl x509 -in "$d/certs/admin.crt" -noout -enddate | sed 's/notAfter=/expires /')"
+    fi
+    if db_tls_enabled; then
+        if [ -f "$d/certs/pg/server.crt" ]; then
+            log "Database TLS: enabled; certificate $(openssl x509 -in "$d/certs/pg/server.crt" -noout -enddate | sed 's/notAfter=/expires /')"
+            cmp -s "$d/certs/admin.crt" "$d/certs/pg/server.crt" || warn "Database certificate differs from the admin certificate; run upgrade to re-sync and restart viegard-db."
+        else
+            warn "Database TLS is configured but $d/certs/pg/server.crt is missing."
+        fi
     fi
     local last_dump
     last_dump="$(find "$d/backups/postgres" -maxdepth 1 -name '*.dump' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)"

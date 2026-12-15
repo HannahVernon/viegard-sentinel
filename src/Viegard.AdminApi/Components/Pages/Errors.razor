@@ -49,9 +49,9 @@
                 @foreach (var error in _errors)
                 {
                     <tr>
-                        <td>@Display.Format(error.OccurredAt)</td>
+                        <td class="keep-words">@Display.Format(error.OccurredAt)</td>
                         <td><code>@error.Method</code> @error.Path</td>
-                        <td>@(error.Username ?? "-")</td>
+                        <td class="keep-words">@(error.Username ?? "-")</td>
                         <td>
                             <code>@error.ExceptionType</code>
                             <div class="small">@error.Message</div>

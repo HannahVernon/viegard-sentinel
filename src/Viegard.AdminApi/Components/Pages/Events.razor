@@ -49,9 +49,9 @@
                 @foreach (var item in _page.Items)
                 {
                     <tr>
-                        <td><a href="/events/@item.Id">@Display.Format(item.OccurredAt)</a></td>
-                        <td>@item.SourceId (@item.SourceType)</td>
-                        <td>@AdminText.PayloadTypeName(item.Payload)</td>
+                        <td class="keep-words"><a href="/events/@item.Id">@Display.Format(item.OccurredAt)</a></td>
+                        <td class="keep-words">@item.SourceId (@item.SourceType)</td>
+                        <td class="keep-words">@AdminText.PayloadTypeName(item.Payload)</td>
                         <td>@AdminText.PayloadSummary(item.Payload)</td>
                     </tr>
                 }

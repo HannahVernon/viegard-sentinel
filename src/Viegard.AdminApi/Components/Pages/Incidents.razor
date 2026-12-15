@@ -60,11 +60,11 @@
                 @foreach (var incident in _page.Items)
                 {
                     <tr>
-                        <td><a href="/incidents/@incident.Id">@AdminText.ShortId(incident.Id)</a></td>
+                        <td class="keep-words"><a href="/incidents/@incident.Id">@AdminText.ShortId(incident.Id)</a></td>
                         <td>@AdminText.OneLine(incident.CorrelationKey)</td>
-                        <td>@Display.Format(incident.WindowStart) to @Display.Format(incident.WindowEnd)</td>
-                        <td>@incident.State</td>
-                        <td>@incident.EventIds.Count</td>
+                        <td class="keep-words">@Display.Format(incident.WindowStart) to @Display.Format(incident.WindowEnd)</td>
+                        <td class="keep-words">@incident.State</td>
+                        <td class="keep-words">@incident.EventIds.Count</td>
                     </tr>
                 }
             </tbody>

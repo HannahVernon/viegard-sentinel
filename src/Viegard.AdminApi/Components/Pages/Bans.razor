@@ -106,11 +106,11 @@
                 {
                     <tr>
                         <td>@action.OperationId</td>
-                        <td><span class="@BanStatusPayload.StatusCss(action.Status)">@action.Status</span></td>
-                        <td>@Display.Format(action.RequestedAt)</td>
-                        <td>@(action.CompletedAt is null ? "-" : Display.Format(action.CompletedAt.Value))</td>
+                        <td class="keep-words"><span class="@BanStatusPayload.StatusCss(action.Status)">@action.Status</span></td>
+                        <td class="keep-words">@Display.Format(action.RequestedAt)</td>
+                        <td class="keep-words">@(action.CompletedAt is null ? "-" : Display.Format(action.CompletedAt.Value))</td>
                         <td>@BanActionSummary.Summarize(action)</td>
-                        <td><a href="/decisions/@action.DecisionId">@AdminText.ShortId(action.DecisionId)</a></td>
+                        <td class="keep-words"><a href="/decisions/@action.DecisionId">@AdminText.ShortId(action.DecisionId)</a></td>
                     </tr>
                 }
             </tbody>
@@ -118,11 +118,11 @@
         <template data-ban-action-row-template>
             <tr>
                 <td data-cell="operation"></td>
-                <td><span data-cell="status"></span></td>
-                <td data-cell="requested"></td>
-                <td data-cell="completed"></td>
+                <td class="keep-words"><span data-cell="status"></span></td>
+                <td class="keep-words" data-cell="requested"></td>
+                <td class="keep-words" data-cell="completed"></td>
                 <td data-cell="summary"></td>
-                <td><a data-cell="decision"></a></td>
+                <td class="keep-words"><a data-cell="decision"></a></td>
             </tr>
         </template>
         <p class="refresh-caption" data-refresh-host="bans"><span data-refresh-age></span></p>

@@ -48,7 +48,7 @@ const pages = [
     ["bans", "/bans"],
     ["audit", "/audit"],
     ["errors", "/errors"],
-    ["signatures", "/signatures"],
+    ["signatures", "/configuration#signatures"],
     ["configuration", "/configuration"],
     ["account", "/account"],
 ];

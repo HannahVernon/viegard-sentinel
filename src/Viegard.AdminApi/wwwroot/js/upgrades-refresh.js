@@ -53,6 +53,11 @@
                         cell.textContent = String(row[name]);
                     }
                 });
+
+                const cancel = tr.querySelector("[data-cmd-cancel]");
+                if (cancel) {
+                    cancel.hidden = row.canCancel !== true;
+                }
             }
 
             const detailRow = detailByKey.get(row.key);

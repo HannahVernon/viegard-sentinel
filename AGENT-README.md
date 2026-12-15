@@ -75,6 +75,7 @@ Phases 1-5 complete with provisional policy thresholds from D-0027 and determini
 - Primary repo: Forgejo `hannah-vernon/viegard-sentinel`; GitHub mirror `HannahVernon/viegard-sentinel`.  Vulnerabilities: see SECURITY.md.
 
 ## Changes
+- 2026-12-15: Cancel a stale upgrade request (D-0098).  A Pending host upgrade command waiting 20 minutes or more shows a step-up-gated, audited "Cancel request" button on **Configuration** -> **Upgrades**; the command becomes Superseded and does not start the cooldown.  The Postgres integration test for the new store method was not run.
 - 2026-10-23: Deployment docs (no code change).  `docs/deployment.md` gains "Source address seen through a Docker published port" (what the admin gate sees for a loopback-published port; gateway `/32` guidance; UNVERIFIED without a Docker host, tracked in TODO.md) and an "Updating safely" operator checklist.
 - 2026-12-11: Database TLS (D-0096).  `viegard-deploy.sh --db-tls` enables Postgres `ssl=on` via the generated overlay and a certbot hook.  Written without access to a real deployment; verify on the host.
 - 2026-12-10: Audit query limits (D-0097).  Audit counts use EXPLAIN estimates when large, list commands get a 120 s timeout, and the stage index becomes ascending (stage, id) via a startup migration.  Source sort is still a full sort.  Postgres integration tests were not run.

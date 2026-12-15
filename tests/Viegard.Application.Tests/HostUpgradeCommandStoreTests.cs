@@ -72,6 +72,48 @@ public sealed class HostUpgradeCommandStoreTests
     }
 
     [Fact]
+    public async Task In_memory_store_cancels_only_a_pending_command_that_waited_long_enough()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero));
+        var store = new InMemoryHostUpgradeCommandStore(time);
+
+        var waiting = await store.RequestAsync("sat-a", "hannah");
+        var claimed = await store.RequestAsync("sat-b", "hannah");
+        Assert.NotNull(await store.ClaimNextPendingAsync("sat-b"));
+
+        time.Advance(HostUpgradeCommandPolicy.CancelablePendingAfter - TimeSpan.FromSeconds(1));
+        Assert.Null(await store.CancelStalePendingAsync(waiting.Id, "hannah"));
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(await store.CancelStalePendingAsync(claimed.Id, "hannah"));
+        Assert.Null(await store.CancelStalePendingAsync(Guid.NewGuid(), "hannah"));
+
+        var cancelled = await store.CancelStalePendingAsync(waiting.Id, "hannah");
+        Assert.NotNull(cancelled);
+        Assert.Equal(HostUpgradeCommandStatus.Superseded, cancelled.Status);
+        Assert.Null(cancelled.FinishedAt);
+        Assert.Contains("hannah", cancelled.Detail, StringComparison.Ordinal);
+        Assert.Null(await store.CancelStalePendingAsync(waiting.Id, "hannah"));
+
+        // A cancelled command neither blocks nor delays the next request.
+        Assert.Equal(HostUpgradeCommandStatus.Pending, (await store.RequestAsync("sat-a", "hannah")).Status);
+    }
+
+    [Fact]
+    public void Pending_cancelable_helper_flags_only_pending_commands_past_the_cancel_age()
+    {
+        var requestedAt = new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
+        var pending = HostUpgradeCommandPolicy.NewRequest("vm", "hannah", requestedAt);
+        var running = pending with { Status = HostUpgradeCommandStatus.Running };
+
+        Assert.False(HostUpgradeCommandPolicy.IsPendingCancelable(pending, requestedAt.Add(HostUpgradeCommandPolicy.PendingStaleAfter)));
+        Assert.False(HostUpgradeCommandPolicy.IsPendingCancelable(pending, requestedAt.Add(HostUpgradeCommandPolicy.CancelablePendingAfter).AddTicks(-1)));
+        Assert.True(HostUpgradeCommandPolicy.IsPendingCancelable(pending, requestedAt.Add(HostUpgradeCommandPolicy.CancelablePendingAfter)));
+        Assert.False(HostUpgradeCommandPolicy.IsPendingCancelable(running, requestedAt.AddHours(2)));
+        Assert.Equal(20, HostUpgradeCommandPolicy.CancelablePendingAfterMinutes);
+    }
+
+    [Fact]
     public void Known_target_list_unions_registry_and_default_without_command_history()
     {
         var registrations = new[]

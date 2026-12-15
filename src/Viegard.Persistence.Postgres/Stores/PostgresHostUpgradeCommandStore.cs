@@ -136,6 +136,36 @@ public sealed class PostgresHostUpgradeCommandStore(
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async ValueTask<HostUpgradeCommand?> CancelStalePendingAsync(
+        Guid id,
+        string cancelledBy,
+        CancellationToken cancellationToken = default)
+    {
+        var detail = HostUpgradeCommandPolicy.CancelledDetail(cancelledBy);
+        var cutoff = _timeProvider.GetUtcNow().ToUniversalTime().Subtract(HostUpgradeCommandPolicy.CancelablePendingAfter);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE host_upgrade_commands AS command
+            SET status = @superseded_status,
+                detail = @detail
+            WHERE command.id = @id
+              AND command.status = @pending_status
+              AND command.requested_at <= @cutoff
+            RETURNING command.id, command.target, command.status, command.requested_at, command.requested_by, command.started_at, command.finished_at, command.detail;
+            """;
+        command.Parameters.AddWithValue("id", id);
+        command.Parameters.AddWithValue("detail", detail);
+        command.Parameters.AddWithValue("cutoff", cutoff);
+        command.Parameters.AddWithValue("pending_status", (int)HostUpgradeCommandStatus.Pending);
+        command.Parameters.AddWithValue("superseded_status", (int)HostUpgradeCommandStatus.Superseded);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? ReadCommand(reader)
+            : null;
+    }
+
     public async ValueTask<HostUpgradeCommand?> ClaimNextPendingAsync(
         string target,
         CancellationToken cancellationToken = default)

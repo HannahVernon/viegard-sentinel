@@ -81,6 +81,34 @@ public sealed class InMemoryHostUpgradeCommandStore(TimeProvider? timeProvider =
         }
     }
 
+    public ValueTask<HostUpgradeCommand?> CancelStalePendingAsync(
+        Guid id,
+        string cancelledBy,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var detail = HostUpgradeCommandPolicy.CancelledDetail(cancelledBy);
+        var now = _timeProvider.GetUtcNow();
+
+        lock (_sync)
+        {
+            var index = _commands.FindIndex(command =>
+                command.Id == id && HostUpgradeCommandPolicy.IsPendingCancelable(command, now));
+            if (index < 0)
+            {
+                return ValueTask.FromResult<HostUpgradeCommand?>(null);
+            }
+
+            var cancelled = _commands[index] with
+            {
+                Status = HostUpgradeCommandStatus.Superseded,
+                Detail = detail,
+            };
+            _commands[index] = cancelled;
+            return ValueTask.FromResult<HostUpgradeCommand?>(cancelled);
+        }
+    }
+
     public ValueTask<HostUpgradeCommand?> ClaimNextPendingAsync(
         string target,
         CancellationToken cancellationToken = default)

@@ -94,6 +94,19 @@ public sealed class HostUpgradeStatusPayloadTests
     }
 
     [Fact]
+    public void Build_flags_cancelable_only_after_the_cancel_age()
+    {
+        var justUnder = Command(
+            requestedAt: Now - HostUpgradeCommandPolicy.CancelablePendingAfter + TimeSpan.FromSeconds(1));
+        var old = Command(requestedAt: Now - HostUpgradeCommandPolicy.CancelablePendingAfter);
+        var running = Command(HostUpgradeCommandStatus.Running, requestedAt: Now.AddHours(-2));
+
+        Assert.False(Assert.Single(HostUpgradeStatusPayload.Build([justUnder], Now, Format).Commands).CanCancel);
+        Assert.True(Assert.Single(HostUpgradeStatusPayload.Build([old], Now, Format).Commands).CanCancel);
+        Assert.False(Assert.Single(HostUpgradeStatusPayload.Build([running], Now, Format).Commands).CanCancel);
+    }
+
+    [Fact]
     public async Task Status_endpoint_payload_includes_commands_for_all_targets()
     {
         var store = new InMemoryHostUpgradeCommandStore();

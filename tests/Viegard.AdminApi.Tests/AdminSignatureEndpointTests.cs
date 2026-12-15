@@ -24,6 +24,15 @@ namespace Viegard.AdminApi.Tests;
 
 public sealed class AdminSignatureEndpointTests
 {
+    [Theory]
+    [InlineData("", "/configuration#signatures")]
+    [InlineData("?q=bot&sort=name&dir=asc", "/configuration?q=bot&sort=name&dir=asc#signatures")]
+    [InlineData("?editId=0123456789abcdef0123456789abcdef", "/configuration?editId=0123456789abcdef0123456789abcdef#signature-edit")]
+    public void Legacy_signatures_url_maps_onto_the_configuration_page(string query, string expected)
+    {
+        Assert.Equal(expected, AdminSignatureEndpoints.BuildLegacyPagePath(new QueryString(query)));
+    }
+
     [Fact]
     public async Task Preview_with_fresh_step_up_does_not_write_audit()
     {
@@ -44,7 +53,7 @@ public sealed class AdminSignatureEndpointTests
         var location = await ExecuteRedirectAsync(result, fixture.Context);
         var query = ParseQuery(location);
 
-        Assert.EndsWith("#add", location, StringComparison.Ordinal);
+        Assert.EndsWith("#signature-edit", location, StringComparison.Ordinal);
         Assert.Equal("1", query["preview"]);
         Assert.Equal("1", query["previewMatchCount"]);
         Assert.Equal("1", query["previewScanned"]);
@@ -94,7 +103,7 @@ public sealed class AdminSignatureEndpointTests
         var location = await ExecuteRedirectAsync(result, fixture.Context);
         var query = ParseQuery(location);
 
-        Assert.EndsWith("#add", location, StringComparison.Ordinal);
+        Assert.EndsWith("#signature-edit", location, StringComparison.Ordinal);
         Assert.Equal("needs-pattern", query["formName"]);
         Assert.Equal("", query["formPattern"]);
         Assert.Contains("Pattern is required.", query["error"], StringComparison.Ordinal);

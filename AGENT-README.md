@@ -75,6 +75,7 @@ Phases 1-5 complete with provisional policy thresholds from D-0027 and determini
 - Primary repo: Forgejo `hannah-vernon/viegard-sentinel`; GitHub mirror `HannahVernon/viegard-sentinel`.  Vulnerabilities: see SECURITY.md.
 
 ## Changes
+- 2026-12-15: Signatures moved into Configuration (D-0099).  The Signatures tab is gone; **Configuration** has "Detection signatures" and "Add or edit signature" sections, and `GET /signatures` redirects there.  The signature POST routes are unchanged.  Non-account settings now live on Configuration; account settings stay on Account.
 - 2026-10-23: Deployment docs (no code change).  `docs/deployment.md` gains "Source address seen through a Docker published port" (what the admin gate sees for a loopback-published port; gateway `/32` guidance; UNVERIFIED without a Docker host, tracked in TODO.md) and an "Updating safely" operator checklist.
 - 2026-12-11: Database TLS (D-0096).  `viegard-deploy.sh --db-tls` enables Postgres `ssl=on` via the generated overlay and a certbot hook.  Written without access to a real deployment; verify on the host.
 - 2026-12-10: Audit query limits (D-0097).  Audit counts use EXPLAIN estimates when large, list commands get a 120 s timeout, and the stage index becomes ascending (stage, id) via a startup migration.  Source sort is still a full sort.  Postgres integration tests were not run.

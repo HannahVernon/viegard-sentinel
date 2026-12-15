@@ -16,8 +16,15 @@ public static class AdminSignatureEndpoints
     internal const int PreviewEventScanLimit = 10_000;
     private const int PreviewEventPageSize = 200;
 
+    // Signatures are edited inside the Configuration page.  The POST routes
+    // keep their /signatures/* names; only where the operator lands changed.
+    private const string ListPath = "/configuration#signatures";
+    private const string EditPath = "/configuration#signature-edit";
+
     public static void MapAdminSignatureEndpoints(this WebApplication app)
     {
+        app.MapGet("/signatures", (HttpRequest request) => Results.Redirect(BuildLegacyPagePath(request.QueryString)))
+            .RequireAuthorization();
         app.MapPost("/signatures/save", SaveAsync)
             .RequireAuthorization()
             .RequireRateLimiting("auth");
@@ -56,7 +63,7 @@ public static class AdminSignatureEndpoints
                 context,
                 enqueueForCorrelation: true,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
-            return Redirect("/signatures", error: "Step-up verification is required before editing signatures.");
+            return Redirect(ListPath, error: "Step-up verification is required before editing signatures.");
         }
 
         var input = SignatureFormInput.From(form);
@@ -78,11 +85,11 @@ public static class AdminSignatureEndpoints
                 before,
                 saved,
                 context.RequestAborted).ConfigureAwait(false);
-            return Redirect("/signatures", status: "Signature saved.");
+            return Redirect(ListPath, status: "Signature saved.");
         }
         catch (InvalidOperationException ex)
         {
-            return Redirect("/signatures", error: ex.Message);
+            return Redirect(ListPath, error: ex.Message);
         }
     }
 
@@ -111,7 +118,7 @@ public static class AdminSignatureEndpoints
                 context,
                 enqueueForCorrelation: true,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
-            return Redirect("/signatures", error: "Step-up verification is required before previewing signatures.");
+            return Redirect(ListPath, error: "Step-up verification is required before previewing signatures.");
         }
 
         if (!TryReadSignature(input, user.Username, out var signature, out var error))
@@ -151,18 +158,18 @@ public static class AdminSignatureEndpoints
                 context,
                 enqueueForCorrelation: true,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
-            return Redirect("/signatures", error: "Step-up verification is required before changing signatures.");
+            return Redirect(ListPath, error: "Step-up verification is required before changing signatures.");
         }
 
         if (!Guid.TryParse(form["id"].ToString(), out var id))
         {
-            return Redirect("/signatures", error: "Signature not found.");
+            return Redirect(ListPath, error: "Signature not found.");
         }
 
         var before = await signatures.GetAsync(id, context.RequestAborted).ConfigureAwait(false);
         if (before is null)
         {
-            return Redirect("/signatures", error: "Signature not found.");
+            return Redirect(ListPath, error: "Signature not found.");
         }
 
         var saved = await signatures.UpsertAsync(before with
@@ -176,7 +183,7 @@ public static class AdminSignatureEndpoints
             before,
             saved,
             context.RequestAborted).ConfigureAwait(false);
-        return Redirect("/signatures", status: saved.Enabled ? "Signature enabled." : "Signature disabled.");
+        return Redirect(ListPath, status: saved.Enabled ? "Signature enabled." : "Signature disabled.");
     }
 
     private static async Task<IResult> DeleteAsync(
@@ -203,18 +210,18 @@ public static class AdminSignatureEndpoints
                 context,
                 enqueueForCorrelation: true,
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
-            return Redirect("/signatures", error: "Step-up verification is required before deleting signatures.");
+            return Redirect(ListPath, error: "Step-up verification is required before deleting signatures.");
         }
 
         if (!Guid.TryParse(form["id"].ToString(), out var id))
         {
-            return Redirect("/signatures", error: "Signature not found.");
+            return Redirect(ListPath, error: "Signature not found.");
         }
 
         var removed = await signatures.DeleteAsync(id, context.RequestAborted).ConfigureAwait(false);
         if (removed is null)
         {
-            return Redirect("/signatures", error: "Signature not found.");
+            return Redirect(ListPath, error: "Signature not found.");
         }
 
         await configAuditor.RecordSignatureWriteAsync(
@@ -223,7 +230,7 @@ public static class AdminSignatureEndpoints
             removed,
             after: null,
             context.RequestAborted).ConfigureAwait(false);
-        return Redirect("/signatures", status: "Signature deleted.");
+        return Redirect(ListPath, status: "Signature deleted.");
     }
 
     private static bool TryReadSignature(
@@ -394,7 +401,7 @@ public static class AdminSignatureEndpoints
             parameters.Add(new("previewMatchIds", string.Join(',', preview.MatchingEventIds.Select(id => id.ToString("D")))));
         }
 
-        return BuildRedirectPath("/signatures#add", parameters);
+        return BuildRedirectPath(EditPath, parameters);
     }
 
     private static async Task<IFormCollection> ReadFormAsync(HttpContext context, IAntiforgery antiforgery)
@@ -409,6 +416,20 @@ public static class AdminSignatureEndpoints
         return Guid.TryParse(userIdClaim, out var userId)
             ? await users.GetByIdAsync(userId, context.RequestAborted).ConfigureAwait(false)
             : null;
+    }
+
+    /// <summary>
+    /// Maps the old /signatures page URL, including bookmarks with filter or
+    /// edit parameters, onto the Configuration page.
+    /// </summary>
+    internal static string BuildLegacyPagePath(QueryString query)
+    {
+        var fragment = query.HasValue
+            && Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(query.Value!).ContainsKey("editId")
+                ? EditPath
+                : ListPath;
+        var hash = fragment.IndexOf('#', StringComparison.Ordinal);
+        return $"{fragment[..hash]}{query}{fragment[hash..]}";
     }
 
     private static IResult Redirect(string path, string? status = null, string? error = null) =>

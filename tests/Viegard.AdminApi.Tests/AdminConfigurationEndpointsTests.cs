@@ -1065,6 +1065,75 @@ public sealed class AdminConfigurationEndpointsTests
     }
 
     [Fact]
+    public async Task Cancel_host_upgrade_requires_step_up()
+    {
+        var fixture = await EndpointFixture.CreateAsync(freshStepUp: false);
+        var waiting = await fixture.HostUpgrades.RequestAsync("sat-a", "hannah");
+        fixture.Context.Request.Form = CancelUpgradeForm(waiting.Id.ToString());
+
+        var result = await fixture.InvokeCancelHostUpgradeAsync(fixture.HostUpgrades);
+        var location = await ExecuteRedirectAsync(result, fixture.Context);
+
+        Assert.Contains("Step-up%20verification%20is%20required", location, StringComparison.Ordinal);
+        Assert.Equal(HostUpgradeCommandStatus.Pending, Assert.Single(await fixture.HostUpgrades.ListRecentAsync()).Status);
+        var audit = Assert.Single(fixture.AuditLedger.Records);
+        Assert.Contains("StepUpFailed", audit.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Cancel_host_upgrade_supersedes_a_long_pending_command_and_writes_minimal_audit_detail()
+    {
+        var fixture = await EndpointFixture.CreateAsync(freshStepUp: true);
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero));
+        var store = new InMemoryHostUpgradeCommandStore(clock);
+        var waiting = await store.RequestAsync("sat-a", "hannah");
+        clock.Now = clock.Now.Add(HostUpgradeCommandPolicy.CancelablePendingAfter);
+        fixture.Context.Request.Form = CancelUpgradeForm(waiting.Id.ToString());
+
+        var result = await fixture.InvokeCancelHostUpgradeAsync(store);
+        var location = await ExecuteRedirectAsync(result, fixture.Context);
+
+        Assert.Contains("was%20cancelled", location, StringComparison.Ordinal);
+        Assert.Equal(HostUpgradeCommandStatus.Superseded, Assert.Single(await store.ListRecentAsync()).Status);
+
+        var audit = Assert.Single(fixture.AuditLedger.Records);
+        Assert.Contains("HostUpgradeCancelled", audit.Summary, StringComparison.Ordinal);
+        Assert.Contains(waiting.Id.ToString(), audit.DetailJson, StringComparison.Ordinal);
+        Assert.Contains("\"target\":\"sat-a\"", audit.DetailJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("hannah", audit.DetailJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("not-a-guid")]
+    [InlineData("")]
+    public async Task Cancel_host_upgrade_rejects_an_invalid_id(string id)
+    {
+        var fixture = await EndpointFixture.CreateAsync(freshStepUp: true);
+        fixture.Context.Request.Form = CancelUpgradeForm(id);
+
+        var result = await fixture.InvokeCancelHostUpgradeAsync(fixture.HostUpgrades);
+        var location = await ExecuteRedirectAsync(result, fixture.Context);
+
+        Assert.Contains("not%20valid", location, StringComparison.Ordinal);
+        Assert.Empty(fixture.AuditLedger.Records);
+    }
+
+    [Fact]
+    public async Task Cancel_host_upgrade_refuses_a_recent_pending_command()
+    {
+        var fixture = await EndpointFixture.CreateAsync(freshStepUp: true);
+        var recent = await fixture.HostUpgrades.RequestAsync("sat-a", "hannah");
+        fixture.Context.Request.Form = CancelUpgradeForm(recent.Id.ToString());
+
+        var result = await fixture.InvokeCancelHostUpgradeAsync(fixture.HostUpgrades);
+        var location = await ExecuteRedirectAsync(result, fixture.Context);
+
+        Assert.Contains("was%20not%20cancelled", location, StringComparison.Ordinal);
+        Assert.Equal(HostUpgradeCommandStatus.Pending, Assert.Single(await fixture.HostUpgrades.ListRecentAsync()).Status);
+        Assert.Empty(fixture.AuditLedger.Records);
+    }
+
+    [Fact]
     public async Task Request_all_host_upgrades_requires_step_up()
     {
         var fixture = await EndpointFixture.CreateAsync(freshStepUp: false);
@@ -1427,6 +1496,12 @@ public sealed class AdminConfigurationEndpointsTests
 
         return new FormCollection(values);
     }
+
+    private static FormCollection CancelUpgradeForm(string id) => new(
+        new Dictionary<string, StringValues>(StringComparer.Ordinal)
+        {
+            ["id"] = id,
+        });
 
     private static FormCollection ThresholdForm(int rowVersion, double reviewConfidence, double actionConfidence, int severity) => new(
         new Dictionary<string, StringValues>(StringComparer.Ordinal)
@@ -1876,6 +1951,16 @@ public sealed class AdminConfigurationEndpointsTests
                 AuthAuditor,
                 ConfigAuditor);
 
+        public Task<IResult> InvokeCancelHostUpgradeAsync(IHostUpgradeCommandStore store) =>
+            AdminConfigurationEndpoints.CancelHostUpgradeAsync(
+                Context,
+                Antiforgery,
+                store,
+                Users,
+                Sessions,
+                AuthAuditor,
+                ConfigAuditor);
+
         public Task<IResult> InvokeRequestAllHostUpgradesAsync() =>
             AdminConfigurationEndpoints.RequestAllHostUpgradesAsync(
                 Context,
@@ -1978,6 +2063,13 @@ public sealed class AdminConfigurationEndpointsTests
                 Sessions,
                 AuthAuditor,
                 ConfigAuditor);
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private sealed class RecordingAuditLedger : IAuditLedger

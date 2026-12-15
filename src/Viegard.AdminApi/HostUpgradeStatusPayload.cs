@@ -19,7 +19,8 @@ public static class HostUpgradeStatusPayload
         string Started,
         string Finished,
         string FullDetail,
-        bool HasDetail);
+        bool HasDetail,
+        bool CanCancel);
 
     public sealed record Payload(
         IReadOnlyList<CommandRowPayload> Commands,
@@ -41,7 +42,8 @@ public static class HostUpgradeStatusPayload
                 Started: command.StartedAt is { } started ? format(started) : string.Empty,
                 Finished: command.FinishedAt is { } finished ? format(finished) : string.Empty,
                 FullDetail: AdminText.Limit(command.Detail),
-                HasDetail: HasDetail(command.Detail)))
+                HasDetail: HasDetail(command.Detail),
+                CanCancel: HostUpgradeCommandPolicy.IsPendingCancelable(command, now)))
             .ToList();
 
         var stalePending = commands.Any(command => HostUpgradeCommandPolicy.IsPendingStale(command, now));

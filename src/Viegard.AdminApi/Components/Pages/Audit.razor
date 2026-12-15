@@ -60,11 +60,11 @@
                 @foreach (var record in _page.Items)
                 {
                     <tr>
-                        <td>@Display.Format(record.Timestamp)</td>
-                        <td>@record.Stage</td>
+                        <td class="keep-words">@Display.Format(record.Timestamp)</td>
+                        <td class="keep-words">@record.Stage</td>
                         <td>@AdminText.OneLine(record.Summary, 260)</td>
-                        <td>@record.SourceId</td>
-                        <td>
+                        <td class="keep-words">@record.SourceId</td>
+                        <td class="keep-words">
                             @if (record.EventId is not null)
                             {
                                 <a href="/events/@record.EventId">event @AdminText.ShortId(record.EventId.Value)</a>

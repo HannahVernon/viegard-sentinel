@@ -729,6 +729,14 @@ Decisions are never rewritten.  If a later change invalidates an earlier decisio
 - **Consequences:** Satellites using `VerifyFull` can connect once the certificate names the satellites' target host.  Enabling it recreates `viegard-db`, a short outage.  An operator `command` on `viegard-db` replaces the generated one and must carry the flags.  The firewall rule and `hostssl` `pg_hba.conf` lines remain manual.  Not tested on a real deployment when written.
 - **Approval:** Requested by the project owner after the MVCTMS01 satellite failed with "SSL connection requested" against a server with `ssl=off`.
 
+## D-0103: Limit evidence IDs in the Ollama output schema
+
+- **Date:** 2026-12-17
+- **Decision:** The JSON schema that `OllamaInferenceProvider` sends in `format` now limits `evidence_ids` to at most 5 unique strings of at most 64 characters.  The validator still accepts up to 32 IDs.
+- **Alternatives considered:** Short JSON keys and numeric evidence IDs (rejected: a `qwen2.5:7b-instruct` test with short keys repeated `event_N` until it reached the 32-item cap, 214 output tokens against 58); dropping the reason (rejected: it saved about 0.7 s and removes the text that shows why a verdict was chosen).
+- **Consequences:** Output length is bounded when a small model repeats IDs.  A model that cites more than 5 blocks is constrained to 5 by the grammar.  Measured on the owner's GTX 1070 with `qwen2.5:7b-instruct`: about 26 output tokens per second, and prompt evaluation of a 1,650-token prompt of 0.03 s (cached) to 0.7 s.
+- **Approval:** Requested by the project owner (2026-12-17: "do all 3").
+
 ## D-0102: Quote-before-SQL-syntax rule and stricter advisor raise guidance
 
 - **Date:** 2026-12-17

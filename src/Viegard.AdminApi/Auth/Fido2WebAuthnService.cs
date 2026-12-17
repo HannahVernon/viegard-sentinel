@@ -170,8 +170,8 @@ public sealed class Fido2WebAuthnService(WebAuthnConfigurationProvider configura
         var resolved = configurationProvider.Get();
         return new Fido2(new Fido2Configuration
         {
-            ServerDomain = resolved.RelyingPartyId,
-            ServerName = "Viegard",
+            RPID = resolved.RelyingPartyId,
+            RPName = "Viegard",
             Origins = resolved.Origins,
         }, null);
     }

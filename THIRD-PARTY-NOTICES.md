@@ -23,16 +23,17 @@ Npgsql.EntityFrameworkCore.PostgreSQL | 10.0.3 | Npgsql contributors | PostgreSQ
 Microsoft.EntityFrameworkCore (+ Relational, Design) | 10.0.11 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
 Microsoft.Extensions.Options.ConfigurationExtensions | 10.0.11 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
 dotnet-ef (local tool) | 10.0.11 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
-Fido2 | 4.0.1 | .NET Foundation and Contributors | MIT | https://github.com/passwordless-lib/fido2-net-lib/blob/master/LICENSE.txt
-Fido2.Models | 4.0.1 | .NET Foundation and Contributors | MIT | https://github.com/passwordless-lib/fido2-net-lib/blob/master/LICENSE.txt
+Fido2 | 4.3.3 | .NET Foundation and Contributors | MIT | https://github.com/passwordless-lib/fido2-net-lib/blob/master/LICENSE.txt
+Fido2.Models | 4.3.3 | .NET Foundation and Contributors | MIT | https://github.com/passwordless-lib/fido2-net-lib/blob/master/LICENSE.txt
 System.Formats.Cbor (transitive, pinned) | 9.0.24 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
 NSec.Cryptography (transitive) | 25.4.0 | Klaus Hartke and contributors | MIT | https://github.com/ektrah/nsec/blob/master/LICENSE.txt
 libsodium (transitive native binary) | 1.0.20.1 | Frank Denis and contributors | ISC | https://github.com/jedisct1/libsodium/blob/master/LICENSE
 Microsoft.Bcl.Memory (transitive) | 9.0.14 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
 Microsoft.Bcl.TimeProvider (transitive) | 8.0.1 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
-Microsoft.IdentityModel.Abstractions (transitive) | 8.2.0 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
-Microsoft.IdentityModel.JsonWebTokens (transitive) | 8.2.0 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
-Microsoft.IdentityModel.Logging (transitive) | 8.2.0 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
-Microsoft.IdentityModel.Tokens (transitive) | 8.2.0 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
+Microsoft.Bcl.Cryptography (pinned) | 10.0.16 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
+Microsoft.IdentityModel.Abstractions (transitive) | 8.25.0 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
+Microsoft.IdentityModel.JsonWebTokens (pinned) | 8.25.0 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
+Microsoft.IdentityModel.Logging (transitive) | 8.25.0 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
+Microsoft.IdentityModel.Tokens (pinned) | 8.25.0 | Microsoft Corporation | MIT | https://licenses.nuget.org/MIT
 playwright (npm, tools/ui-check only) | 1.63.0 | Microsoft Corporation | Apache-2.0 | https://github.com/microsoft/playwright/blob/main/LICENSE
 otplib (npm, tools/ui-check only) | 13.5.0 | Gerald Yeo and contributors | MIT | https://github.com/yeojz/otplib/blob/master/LICENSE

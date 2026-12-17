@@ -23,8 +23,7 @@ public sealed class SensitivePathHttpDetectionRule(DetectionOptions options) : I
         foreach (var term in DetectionText.ValidTerms(options.SensitivePaths))
         {
             if (seen.Add(term.Value)
-                && (path.Contains(term.Value, StringComparison.OrdinalIgnoreCase)
-                    || decodedPath.Contains(term.Value, StringComparison.OrdinalIgnoreCase)))
+                && (ContainsAtBoundary(path, term.Value) || ContainsAtBoundary(decodedPath, term.Value)))
             {
                 evidence.Add(DetectionText.Evidence(
                     RuleId,
@@ -36,6 +35,32 @@ public sealed class SensitivePathHttpDetectionRule(DetectionOptions options) : I
 
         return DetectionText.Cap(evidence, options);
     }
+
+    // A term such as "/backup" must end a path segment or file stem, so "/backup-recovery-part-1" is not a probe.
+    private static bool ContainsAtBoundary(string path, string term)
+    {
+        var start = 0;
+        while (start <= path.Length - term.Length)
+        {
+            var index = path.IndexOf(term, start, StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            var end = index + term.Length;
+            if (term.EndsWith('/') || end == path.Length || !IsNameCharacter(path[end]))
+            {
+                return true;
+            }
+
+            start = index + 1;
+        }
+
+        return false;
+    }
+
+    private static bool IsNameCharacter(char c) => char.IsLetterOrDigit(c) || c is '-' or '_';
 }
 
 public sealed class PathTraversalHttpDetectionRule(DetectionOptions options) : IDetectionRule

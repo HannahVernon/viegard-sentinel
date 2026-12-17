@@ -49,6 +49,16 @@ public sealed record AdvisorConsultRecord
 
     public bool AdvisorSkippedForInjection { get; init; }
 
+    /// <summary>
+    /// Template version (including the <c>#rN</c> revision suffix) in force when the prompt was built.
+    /// Null when no prompt was built (out-of-band skip) or the consult predates this field.
+    /// </summary>
+    public string? PromptTemplateVersion { get; init; }
+
+    public int? PromptMaxSeverityDelta { get; init; }
+
+    public double? PromptMaxConfidenceDelta { get; init; }
+
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
 }
 

@@ -729,6 +729,14 @@ Decisions are never rewritten.  If a later change invalidates an earlier decisio
 - **Consequences:** Satellites using `VerifyFull` can connect once the certificate names the satellites' target host.  Enabling it recreates `viegard-db`, a short outage.  An operator `command` on `viegard-db` replaces the generated one and must carry the flags.  The firewall rule and `hostssl` `pg_hba.conf` lines remain manual.  Not tested on a real deployment when written.
 - **Approval:** Requested by the project owner after the MVCTMS01 satellite failed with "SSL connection requested" against a server with `ssl=off`.
 
+## D-0100: Rebuild the Advisor prompt for a recorded consult
+
+- **Date:** 2026-12-16
+- **Decision:** Each advisor consult that built a prompt now records the template version (with its `#rN` revision suffix) and the two delta settings (`max_severity_delta`, `max_confidence_delta`) in `local_model_advisor_consults` (columns `PromptTemplateVersion`, `PromptMaxSeverityDelta`, `PromptMaxConfidenceDelta`, all nullable).  `LocalModelAdvisorPromptReconstructor` rebuilds the prompt with the same `PromptAssembler` and the same `AdvisoryIncidentClassifier.BuildPromptVariablesAsync` that the classifier uses.  The **Advisor** page shows a `+` toggle per consult that loads the prompt, with a copy button.  `GET /advisor/consults/{id}/prompt` (admin session) and `GET /api/v1/advisor/consults/{id}/prompt` (read-only API) return it as JSON, or as plain text with `?format=text`, so it can be sent to another model.
+- **Alternatives considered:** Storing the rendered prompt on every consult (rejected: it duplicates evidence and event text, which can reach 16 KB per value, in a table that holds one row per consult); rebuilding from the current template and settings with no new columns (rejected by the project owner in favour of recording them, so a later template or settings change does not alter the rebuilt prompt).
+- **Consequences:** The rebuilt prompt is exact for the template and settings.  The incident evidence and events are read as they are now, so an incident that gained events after the consult, or whose events retention pruned, rebuilds differently; the endpoint returns 404 with a message when the incident or the template revision is gone.  Consults recorded before this change, and out-of-band skips, have no prompt context and show no `+`.  The data-block boundary token is random on each rebuild.  The consult record still stores no model reply.  Adds a startup migration (`AddAdvisorConsultPromptContext`, three nullable columns, no rewrite of existing rows).
+- **Approval:** Requested by the project owner (2026-12-16: "I'd like to be able to generate the prompt for any given consult, so I can test it against other models") and confirmed with the exact-reconstruction and API options.
+
 ## D-0099: Move detection signatures into the Configuration page
 
 - **Date:** 2026-12-15

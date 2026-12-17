@@ -690,6 +690,12 @@ public sealed class LocalModelAdvisorConsultRow
 
     public bool AdvisorSkippedForInjection { get; set; }
 
+    public string? PromptTemplateVersion { get; set; }
+
+    public int? PromptMaxSeverityDelta { get; set; }
+
+    public double? PromptMaxConfidenceDelta { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 }
 

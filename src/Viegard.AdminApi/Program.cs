@@ -174,6 +174,7 @@ builder.Services.AddSingleton<LocalModelAdvisorCategoryBandSource>();
 builder.Services.AddSingleton<LocalModelAdvisorInjectionPatternSource>();
 builder.Services.AddSingleton<LocalModelAdvisorInjectionDetector>();
 builder.Services.AddSingleton<LocalModelAdvisorPromptTemplateSource>();
+builder.Services.AddSingleton<LocalModelAdvisorPromptReconstructor>();
 builder.Services.AddSingleton<Viegard.Application.Inference.Validation.ClassificationOutputValidator>();
 builder.Services.AddSingleton(new HttpClient());
 builder.Services.AddViegardOllamaInference();
@@ -523,6 +524,8 @@ app.MapReadOnlyApiEndpoints();
 app.MapAdminSignatureEndpoints();
 app.MapAdminConfigurationEndpoints();
 app.MapAdminDecisionEndpoints();
+app.MapGet("/advisor/consults/{id:guid}/prompt", Viegard.AdminApi.Api.ReadOnlyApiEndpoints.GetAdvisorConsultPromptAsync)
+    .RequireAuthorization();
 app.MapAdminErrorEndpoints();
 app.MapStaticAssets().AllowAnonymous();
 app.MapRazorComponents<App>();

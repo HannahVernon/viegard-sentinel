@@ -54,6 +54,7 @@ public static class ReadOnlyApiEndpoints
         api.MapGet("/advisor/consults", ListAdvisorConsultsAsync);
         api.MapGet("/advisor/consults/by-classification/{id:guid}", GetAdvisorConsultByClassificationAsync);
         api.MapGet("/advisor/consults/{id:guid}", GetAdvisorConsultAsync);
+        api.MapGet("/advisor/consults/{id:guid}/prompt", GetAdvisorConsultPromptAsync);
         api.MapGet("/audit", ListAuditAsync);
         api.MapGet("/bans", ListBansAsync);
         api.MapGet("/instances", GetInstancesAsync);
@@ -558,6 +559,41 @@ public static class ReadOnlyApiEndpoints
     {
         var found = await consults.GetByIdAsync(id, context.RequestAborted).ConfigureAwait(false);
         return found is null ? NotFound() : Results.Json(found, Json);
+    }
+
+    internal static async Task<IResult> GetAdvisorConsultPromptAsync(
+        Guid id,
+        string? format,
+        LocalModelAdvisorPromptReconstructor reconstructor,
+        HttpContext context)
+    {
+        var result = await reconstructor.ReconstructAsync(id, context.RequestAborted).ConfigureAwait(false);
+        if (result.Status != AdvisorPromptReconstructionStatus.Reconstructed)
+        {
+            var message = result.Status switch
+            {
+                AdvisorPromptReconstructionStatus.PromptNotRecorded =>
+                    "No prompt was built for this consult, or it was recorded before prompt context was saved.",
+                AdvisorPromptReconstructionStatus.IncidentNotFound =>
+                    "The incident for this consult is no longer available.",
+                AdvisorPromptReconstructionStatus.TemplateNotFound =>
+                    $"Prompt template version {result.TemplateVersion} is no longer available.",
+                _ => "Not found.",
+            };
+            return Results.Json(new { error = message }, Json, statusCode: StatusCodes.Status404NotFound);
+        }
+
+        return string.Equals(format, "text", StringComparison.OrdinalIgnoreCase)
+            ? Results.Text(result.Prompt!, "text/plain; charset=utf-8")
+            : Results.Json(
+                new
+                {
+                    consultId = id,
+                    templateVersion = result.TemplateVersion,
+                    modelId = result.ModelId,
+                    prompt = result.Prompt,
+                },
+                Json);
     }
 
     internal static async Task<IResult> GetAdvisorConsultByClassificationAsync(

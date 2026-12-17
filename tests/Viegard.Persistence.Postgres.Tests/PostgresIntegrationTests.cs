@@ -319,6 +319,30 @@ public sealed class PostgresIntegrationTests : IAsyncLifetime
     }
 
     [PostgresFact]
+    public async Task Host_upgrade_store_cancels_only_a_pending_command_that_waited_long_enough()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero));
+        var store = new PostgresHostUpgradeCommandStore(_dataSource!, time);
+
+        var waiting = await store.RequestAsync("sat-a", "hannah");
+        var claimed = await store.RequestAsync("sat-b", "hannah");
+        Assert.NotNull(await store.ClaimNextPendingAsync("sat-b"));
+
+        time.Advance(HostUpgradeCommandPolicy.CancelablePendingAfter - TimeSpan.FromSeconds(1));
+        Assert.Null(await store.CancelStalePendingAsync(waiting.Id, "hannah"));
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(await store.CancelStalePendingAsync(claimed.Id, "hannah"));
+
+        var cancelled = await store.CancelStalePendingAsync(waiting.Id, "hannah");
+        Assert.NotNull(cancelled);
+        Assert.Equal(HostUpgradeCommandStatus.Superseded, cancelled.Status);
+        Assert.Null(cancelled.FinishedAt);
+        Assert.Null(await store.CancelStalePendingAsync(waiting.Id, "hannah"));
+        Assert.Equal(HostUpgradeCommandStatus.Pending, (await store.RequestAsync("sat-a", "hannah")).Status);
+    }
+
+    [PostgresFact]
     public async Task Host_upgrade_known_targets_come_from_instance_registry_only()
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 9, 16, 22, 0, 0, TimeSpan.Zero));

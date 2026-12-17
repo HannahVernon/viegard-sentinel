@@ -91,7 +91,16 @@ public sealed class AdvisoryIncidentClassifier(
             }
 
             var activeTemplate = promptTemplateSource.Current;
-            var variables = await BuildPromptVariablesAsync(baseClassification, incident, settings, cancellationToken).ConfigureAwait(false);
+            var variables = await BuildPromptVariablesAsync(
+                baseClassification.Category,
+                baseClassification.Severity,
+                baseClassification.Confidence,
+                settings.MaxSeverityDelta,
+                settings.MaxConfidenceDelta,
+                incident,
+                eventStore,
+                cancellationToken).ConfigureAwait(false);
+            var promptContext = new PromptContext(activeTemplate.Version, settings.MaxSeverityDelta, settings.MaxConfidenceDelta);
             var injection = (injectionDetector ?? new LocalModelAdvisorInjectionDetector()).Detect(UntrustedObservedValues(variables));
             if (injection.Detected && settings.InjectionAction == AdvisorInjectionAction.SkipAdvisor)
             {
@@ -104,7 +113,8 @@ public sealed class AdvisoryIncidentClassifier(
                     failureKind: null,
                     modelId: settings.Model,
                     injection: injection,
-                    advisorSkippedForInjection: true), cancellationToken).ConfigureAwait(false);
+                    advisorSkippedForInjection: true,
+                    prompt: promptContext), cancellationToken).ConfigureAwait(false);
                 return baseOutcome;
             }
 
@@ -139,7 +149,8 @@ public sealed class AdvisoryIncidentClassifier(
                     failureKind: null,
                     modelId: cached.ModelId,
                     servedFromCache: true,
-                    injection: injection), cancellationToken).ConfigureAwait(false);
+                    injection: injection,
+                    prompt: promptContext), cancellationToken).ConfigureAwait(false);
                 return ClassificationOutcome.Success(cachedAdjusted);
             }
 
@@ -159,7 +170,8 @@ public sealed class AdvisoryIncidentClassifier(
                         latencyMs: latencyMs,
                         failureKind: inference.FailureKind?.ToString(),
                         modelId: inference.ModelId ?? settings.Model,
-                        injection: injection), cancellationToken).ConfigureAwait(false);
+                        injection: injection,
+                        prompt: promptContext), cancellationToken).ConfigureAwait(false);
                     return baseOutcome;
                 }
 
@@ -174,7 +186,8 @@ public sealed class AdvisoryIncidentClassifier(
                         latencyMs: latencyMs,
                         failureKind: null,
                         modelId: inference.ModelId ?? settings.Model,
-                        injection: injection), cancellationToken).ConfigureAwait(false);
+                        injection: injection,
+                        prompt: promptContext), cancellationToken).ConfigureAwait(false);
                     return baseOutcome;
                 }
 
@@ -200,7 +213,8 @@ public sealed class AdvisoryIncidentClassifier(
                     latencyMs: latencyMs,
                     failureKind: null,
                     modelId: modelId,
-                    injection: injection), cancellationToken).ConfigureAwait(false);
+                    injection: injection,
+                    prompt: promptContext), cancellationToken).ConfigureAwait(false);
                 return ClassificationOutcome.Success(adjusted);
             }
 
@@ -219,7 +233,8 @@ public sealed class AdvisoryIncidentClassifier(
                     failureKind: ensemble.FailureKind,
                     modelId: ensemble.ModelId,
                     ensembleDetail: ensemble.Detail,
-                    injection: injection), cancellationToken).ConfigureAwait(false);
+                    injection: injection,
+                    prompt: promptContext), cancellationToken).ConfigureAwait(false);
                 return baseOutcome;
             }
 
@@ -245,7 +260,8 @@ public sealed class AdvisoryIncidentClassifier(
                 failureKind: null,
                 modelId: ensemble.ModelId,
                 ensembleDetail: ensemble.Detail,
-                injection: injection), cancellationToken).ConfigureAwait(false);
+                injection: injection,
+                prompt: promptContext), cancellationToken).ConfigureAwait(false);
             return ClassificationOutcome.Success(ensembleAdjusted);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -449,7 +465,8 @@ public sealed class AdvisoryIncidentClassifier(
         bool servedFromCache = false,
         AdvisorEnsembleDetail? ensembleDetail = null,
         AdvisorInjectionDetectionResult? injection = null,
-        bool advisorSkippedForInjection = false) => new()
+        bool advisorSkippedForInjection = false,
+        PromptContext? prompt = null) => new()
     {
         ClassificationId = baseClassification.Id,
         IncidentId = baseClassification.SubjectId,
@@ -467,8 +484,13 @@ public sealed class AdvisoryIncidentClassifier(
         InjectionDetected = injection?.Detected == true,
         InjectionCategories = injection?.Categories ?? [],
         AdvisorSkippedForInjection = advisorSkippedForInjection,
+        PromptTemplateVersion = prompt?.TemplateVersion,
+        PromptMaxSeverityDelta = prompt?.MaxSeverityDelta,
+        PromptMaxConfidenceDelta = prompt?.MaxConfidenceDelta,
         CreatedAt = DateTimeOffset.UtcNow,
     };
+
+    private sealed record PromptContext(string TemplateVersion, int MaxSeverityDelta, double MaxConfidenceDelta);
 
     private sealed record ModelConsultAttempt(
         string ModelId,
@@ -489,19 +511,23 @@ public sealed class AdvisoryIncidentClassifier(
     private static int ToLatencyMs(TimeSpan latency) =>
         Math.Max(0, (int)Math.Round(latency.TotalMilliseconds, MidpointRounding.AwayFromZero));
 
-    private async Task<IReadOnlyList<PromptVariable>> BuildPromptVariablesAsync(
-        Classification baseClassification,
+    public static async Task<IReadOnlyList<PromptVariable>> BuildPromptVariablesAsync(
+        string category,
+        int severity,
+        double confidence,
+        int maxSeverityDelta,
+        double maxConfidenceDelta,
         Incident incident,
-        LocalModelAdvisorValues settings,
+        IEventStore eventStore,
         CancellationToken cancellationToken)
     {
         var variables = new List<PromptVariable>
         {
-            Trusted("base_category", baseClassification.Category, PromptTrust.Application),
-            Trusted("base_severity", baseClassification.Severity.ToString(System.Globalization.CultureInfo.InvariantCulture), PromptTrust.Application),
-            Trusted("base_confidence", baseClassification.Confidence.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), PromptTrust.Application),
-            Trusted("max_severity_delta", settings.MaxSeverityDelta.ToString(System.Globalization.CultureInfo.InvariantCulture), PromptTrust.Application),
-            Trusted("max_confidence_delta", settings.MaxConfidenceDelta.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), PromptTrust.Application),
+            Trusted("base_category", category, PromptTrust.Application),
+            Trusted("base_severity", severity.ToString(System.Globalization.CultureInfo.InvariantCulture), PromptTrust.Application),
+            Trusted("base_confidence", confidence.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), PromptTrust.Application),
+            Trusted("max_severity_delta", maxSeverityDelta.ToString(System.Globalization.CultureInfo.InvariantCulture), PromptTrust.Application),
+            Trusted("max_confidence_delta", maxConfidenceDelta.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), PromptTrust.Application),
             Trusted("output_schema", OutputSchemaDescription, PromptTrust.System),
         };
 

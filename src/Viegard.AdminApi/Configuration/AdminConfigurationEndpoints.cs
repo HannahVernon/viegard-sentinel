@@ -107,6 +107,9 @@ public static class AdminConfigurationEndpoints
         app.MapPost("/configuration/upgrades/request-all", RequestAllHostUpgradesAsync)
             .RequireAuthorization()
             .RequireRateLimiting("auth");
+        app.MapPost("/configuration/upgrades/cancel", CancelHostUpgradeAsync)
+            .RequireAuthorization()
+            .RequireRateLimiting("auth");
         app.MapPost("/configuration/thresholds", SavePolicyThresholdsAsync)
             .RequireAuthorization()
             .RequireRateLimiting("auth");
@@ -1248,6 +1251,56 @@ public static class AdminConfigurationEndpoints
         {
             return Redirect(UpgradesConfigurationPath, error: HostUpgradeRejectionMessage(ex));
         }
+    }
+
+    internal static async Task<IResult> CancelHostUpgradeAsync(
+        HttpContext context,
+        IAntiforgery antiforgery,
+        IHostUpgradeCommandStore hostUpgrades,
+        IAdminUserStore users,
+        IAdminSessionStore sessions,
+        AdminAuthAuditor authAuditor,
+        AdminConfigAuditor configAuditor)
+    {
+        var form = await ReadFormAsync(context, antiforgery).ConfigureAwait(false);
+        var user = await GetCurrentUserAsync(context, users).ConfigureAwait(false);
+        if (user is null)
+        {
+            return Results.Redirect("/login");
+        }
+
+        if (!await AdminStepUpGate.HasRecentStepUpAsync(context, sessions).ConfigureAwait(false))
+        {
+            await authAuditor.RecordAsync(
+                AdminAuthEventKind.StepUpFailed,
+                user.Username,
+                context,
+                enqueueForCorrelation: true,
+                cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            return Redirect(UpgradesConfigurationPath, error: "Step-up verification is required before cancelling a host upgrade request.");
+        }
+
+        if (!Guid.TryParse(form["id"].ToString(), out var commandId))
+        {
+            return Redirect(UpgradesConfigurationPath, error: "The upgrade request id is not valid.");
+        }
+
+        var cancelled = await hostUpgrades
+            .CancelStalePendingAsync(commandId, user.Username, context.RequestAborted)
+            .ConfigureAwait(false);
+        if (cancelled is null)
+        {
+            return Redirect(
+                UpgradesConfigurationPath,
+                error: $"The upgrade request was not cancelled.  Only a request that is still pending after {HostUpgradeCommandPolicy.CancelablePendingAfterMinutes.ToString(CultureInfo.InvariantCulture)} minutes can be cancelled.");
+        }
+
+        await configAuditor.RecordHostUpgradeCancelledAsync(
+            user.Username,
+            cancelled.Target,
+            cancelled.Id,
+            context.RequestAborted).ConfigureAwait(false);
+        return Redirect(UpgradesConfigurationPath, status: $"Upgrade request {cancelled.Id:N} for {cancelled.Target} was cancelled.");
     }
 
     internal static async Task<IResult> RequestAllHostUpgradesAsync(

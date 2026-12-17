@@ -28,6 +28,19 @@ public interface IHostUpgradeCommandStore
         string detail,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Marks one Pending command Superseded when it has waited at least
+    /// <see cref="HostUpgradeCommandPolicy.CancelablePendingAfter"/> without an
+    /// agent claiming it.  Returns null when the command does not exist, is
+    /// no longer Pending, or has not waited long enough.  The age and status
+    /// checks run in the same statement as the change, so a command claimed at
+    /// the same moment is never cancelled.
+    /// </summary>
+    ValueTask<HostUpgradeCommand?> CancelStalePendingAsync(
+        Guid id,
+        string cancelledBy,
+        CancellationToken cancellationToken = default);
+
     ValueTask<HostUpgradeCommand?> ClaimNextPendingAsync(
         string target,
         CancellationToken cancellationToken = default);
@@ -82,6 +95,7 @@ public static class HostUpgradeCommandPolicy
     public const int DefaultRecentLimit = 20;
     public const int MaxRecentLimit = 100;
     public const int PendingStaleAfterMinutes = 3;
+    public const int CancelablePendingAfterMinutes = 20;
     public const int MaxDetailLength = 2000;
 
     /// <summary>Minimum time between finished upgrades for the same target.</summary>
@@ -89,6 +103,9 @@ public static class HostUpgradeCommandPolicy
 
     /// <summary>Age after which a pending command probably means no host-side agent claimed it.</summary>
     public static TimeSpan PendingStaleAfter => TimeSpan.FromMinutes(PendingStaleAfterMinutes);
+
+    /// <summary>Age after which an unclaimed pending command may be cancelled from the Upgrades page.</summary>
+    public static TimeSpan CancelablePendingAfter => TimeSpan.FromMinutes(CancelablePendingAfterMinutes);
 
     public static HostUpgradeCommand NewRequest(string target, string requestedBy, DateTimeOffset requestedAt) => new()
     {
@@ -143,6 +160,13 @@ public static class HostUpgradeCommandPolicy
     public static bool IsPendingStale(HostUpgradeCommand command, DateTimeOffset now) =>
         command.Status == HostUpgradeCommandStatus.Pending
         && command.RequestedAt.Add(PendingStaleAfter) < now.ToUniversalTime();
+
+    public static bool IsPendingCancelable(HostUpgradeCommand command, DateTimeOffset now) =>
+        command.Status == HostUpgradeCommandStatus.Pending
+        && command.RequestedAt.Add(CancelablePendingAfter) <= now.ToUniversalTime();
+
+    public static string CancelledDetail(string cancelledBy) =>
+        $"Cancelled by {NormalizeRequestedBy(cancelledBy)} after waiting at least {CancelablePendingAfterMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture)} minutes without being claimed.";
 }
 
 public sealed class HostUpgradeCommandRejectedException : InvalidOperationException

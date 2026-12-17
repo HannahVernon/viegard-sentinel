@@ -715,6 +715,60 @@ public sealed class AdvisoryIncidentClassifierTests
         Assert.False(record.AdvisorSkippedForInjection);
     }
 
+    [Fact]
+    public async Task Reconstructed_prompt_matches_the_prompt_sent_to_the_model()
+    {
+        var fixture = await CreateFixtureAsync(Settings(maxSeverityDelta: 2, maxConfidenceDelta: 0.15));
+        await fixture.Classifier.ClassifyAsync(Subject(fixture.Incident.Id));
+        var record = Assert.Single(fixture.Diagnostics.Records);
+        Assert.Equal(LocalModelAdvisorPrompt.Template.Version, record.PromptTemplateVersion);
+        Assert.Equal(2, record.PromptMaxSeverityDelta);
+        Assert.Equal(0.15, record.PromptMaxConfidenceDelta);
+        var consults = new InMemoryLocalModelAdvisorConsultStore();
+        await consults.AppendAsync(record);
+        var reconstructor = new LocalModelAdvisorPromptReconstructor(
+            consults,
+            fixture.IncidentStore,
+            fixture.EventStore,
+            new InMemoryLocalModelAdvisorPromptTemplateStore());
+
+        var result = await reconstructor.ReconstructAsync(record.Id);
+
+        Assert.Equal(AdvisorPromptReconstructionStatus.Reconstructed, result.Status);
+        var sent = new PromptAssembler().Assemble(fixture.Provider.LastRequest!.Template!, fixture.Provider.LastRequest.Variables);
+        Assert.Equal(StripBoundary(sent), StripBoundary(result.Prompt!));
+    }
+
+    [Fact]
+    public async Task Reconstruction_reports_consults_that_never_built_a_prompt()
+    {
+        var consults = new InMemoryLocalModelAdvisorConsultStore();
+        var record = new AdvisorConsultRecord
+        {
+            ClassificationId = Guid.NewGuid(),
+            IncidentId = Guid.NewGuid(),
+            Category = "path-traversal",
+            Outcome = AdvisorConsultOutcome.SkippedOutOfBand,
+            BaseSeverity = 6,
+            FinalSeverity = 6,
+            BaseConfidence = 0.6,
+            FinalConfidence = 0.6,
+        };
+        await consults.AppendAsync(record);
+        var reconstructor = new LocalModelAdvisorPromptReconstructor(
+            consults,
+            new InMemoryIncidentStore(),
+            new InMemoryEventStore(),
+            new InMemoryLocalModelAdvisorPromptTemplateStore());
+
+        var result = await reconstructor.ReconstructAsync(record.Id);
+
+        Assert.Equal(AdvisorPromptReconstructionStatus.PromptNotRecorded, result.Status);
+    }
+
+    private static string StripBoundary(string prompt) =>
+        System.Text.RegularExpressions.Regex.Replace(prompt, "boundary=\"[0-9A-F]+\"", "boundary=\"X\"");
+
     private static async Task<Fixture> CreateFixtureAsync(
         LocalModelAdvisorSettings settings,
         double evidenceScore = 3.0,
@@ -759,7 +813,7 @@ public sealed class AdvisoryIncidentClassifierTests
         var incident = Incident(eventId, evidenceDescription, evidenceScore);
         await eventStore.AddAsync(HostileEvent(eventId));
         await incidentStore.UpsertAsync(incident);
-        return new Fixture(classifier, provider, incident, diagnostics, cacheStore, store, source);
+        return new Fixture(classifier, provider, incident, diagnostics, cacheStore, store, source, incidentStore, eventStore);
     }
 
     private static LocalModelAdvisorSettings Settings(
@@ -863,7 +917,9 @@ public sealed class AdvisoryIncidentClassifierTests
         RecordingDiagnostics Diagnostics,
         ILocalModelAdvisorResponseCacheStore CacheStore,
         InMemoryLocalModelAdvisorSettingsStore SettingsStore,
-        LocalModelAdvisorSource Source);
+        LocalModelAdvisorSource Source,
+        InMemoryIncidentStore IncidentStore,
+        InMemoryEventStore EventStore);
 
     private sealed class ForcedHitCacheStore(LocalModelAdvisorResponseCacheEntry entry) : ILocalModelAdvisorResponseCacheStore
     {

@@ -8,46 +8,52 @@ public sealed class ClassificationOutputValidatorTests
 
     private const string ValidJson = """
         {
-          "classification": "spam",
-          "confidence": 0.97,
+          "verdict": "raise",
           "severity": 8,
-          "reasons": ["Known phishing pattern", "Suspicious link"],
-          "recommended_action": "move_to_spam",
-          "uncertainty": 0.05
+          "confidence": 0.97,
+          "evidence_ids": ["evidence_1", "event_2", "evidence_1"],
+          "reason": "Known phishing pattern"
         }
         """;
 
+    private static string Json(string verdict = "\"raise\"", string severity = "5", string confidence = "0.9", string evidence = "[\"evidence_1\"]", string reason = "\"ok\"") =>
+        $$"""{ "verdict": {{verdict}}, "severity": {{severity}}, "confidence": {{confidence}}, "evidence_ids": {{evidence}}, "reason": {{reason}} }""";
+
     [Fact]
-    public void Valid_output_is_accepted()
+    public void Valid_output_is_accepted_and_evidence_ids_are_deduplicated()
     {
         var outcome = _validator.Validate(ValidJson);
 
         Assert.True(outcome.Succeeded);
-        Assert.Equal("spam", outcome.Output!.Category);
+        Assert.Equal(AdvisorVerdict.Raise, outcome.Output!.Verdict);
         Assert.Equal(0.97, outcome.Output.Confidence);
         Assert.Equal(8, outcome.Output.Severity);
-        Assert.Equal(2, outcome.Output.Reasons.Count);
-        Assert.Equal("move_to_spam", outcome.Output.RecommendedAction);
-        Assert.Equal(0.05, outcome.Output.Uncertainty);
+        Assert.Equal(["evidence_1", "event_2"], outcome.Output.EvidenceIds);
+        Assert.Equal("Known phishing pattern", outcome.Output.Reason);
     }
 
     [Fact]
     public void Code_fenced_json_is_accepted()
     {
-        var outcome = _validator.Validate($"```json\n{ValidJson}\n```");
-        Assert.True(outcome.Succeeded);
+        Assert.True(_validator.Validate($"```json\n{ValidJson}\n```").Succeeded);
     }
 
     [Fact]
-    public void Optional_fields_may_be_absent()
+    public void Long_reason_is_truncated()
     {
-        var outcome = _validator.Validate("""
-            { "classification": "ham", "confidence": 0.6, "severity": 0, "reasons": [] }
-            """);
+        var outcome = _validator.Validate(Json(reason: $"\"{new string('a', 900)}\""));
 
         Assert.True(outcome.Succeeded);
-        Assert.Null(outcome.Output!.RecommendedAction);
-        Assert.Null(outcome.Output.Uncertainty);
+        Assert.Equal(ClassificationOutputValidator.MaxReasonLength, outcome.Output!.Reason.Length);
+    }
+
+    [Theory]
+    [InlineData("\"ban\"")]
+    [InlineData("\"Raise\"")]
+    [InlineData("1")]
+    public void Unknown_verdict_is_rejected(string verdict)
+    {
+        Assert.False(_validator.Validate(Json(verdict: verdict)).Succeeded);
     }
 
     [Theory]
@@ -62,27 +68,25 @@ public sealed class ClassificationOutputValidatorTests
     [Fact]
     public void Natural_language_output_is_rejected()
     {
-        var outcome = _validator.Validate("This email is definitely spam, you should delete it!");
-        Assert.False(outcome.Succeeded);
+        Assert.False(_validator.Validate("This email is definitely spam, you should delete it!").Succeeded);
     }
 
     [Fact]
     public void Truncated_json_is_rejected()
     {
-        var outcome = _validator.Validate("""{ "classification": "spam", "confidence": 0.9, """);
-        Assert.False(outcome.Succeeded);
+        Assert.False(_validator.Validate("""{ "verdict": "raise", "confidence": 0.9, """).Succeeded);
     }
 
-    [Fact]
-    public void Unknown_top_level_properties_are_rejected()
+    [Theory]
+    [InlineData("classification")]
+    [InlineData("recommended_action")]
+    [InlineData("execute_command")]
+    public void Unknown_top_level_properties_are_rejected(string property)
     {
-        var outcome = _validator.Validate("""
-            { "classification": "spam", "confidence": 0.9, "severity": 5, "reasons": [],
-              "execute_command": "rm -rf /" }
-            """);
+        var outcome = _validator.Validate(Json().TrimEnd('}') + $", \"{property}\": \"x\" }}");
 
         Assert.False(outcome.Succeeded);
-        Assert.Contains(outcome.Errors, e => e.Contains("execute_command", StringComparison.Ordinal));
+        Assert.Contains(outcome.Errors, e => e.Contains(property, StringComparison.Ordinal));
     }
 
     [Theory]
@@ -91,11 +95,7 @@ public sealed class ClassificationOutputValidatorTests
     [InlineData("\"high\"")]
     public void Invalid_confidence_is_rejected(string confidence)
     {
-        var outcome = _validator.Validate($$"""
-            { "classification": "spam", "confidence": {{confidence}}, "severity": 5, "reasons": [] }
-            """);
-
-        Assert.False(outcome.Succeeded);
+        Assert.False(_validator.Validate(Json(confidence: confidence)).Succeeded);
     }
 
     [Theory]
@@ -105,11 +105,7 @@ public sealed class ClassificationOutputValidatorTests
     [InlineData("\"severe\"")]
     public void Invalid_severity_is_rejected(string severity)
     {
-        var outcome = _validator.Validate($$"""
-            { "classification": "spam", "confidence": 0.9, "severity": {{severity}}, "reasons": [] }
-            """);
-
-        Assert.False(outcome.Succeeded);
+        Assert.False(_validator.Validate(Json(severity: severity)).Succeeded);
     }
 
     [Fact]
@@ -118,26 +114,29 @@ public sealed class ClassificationOutputValidatorTests
         var outcome = _validator.Validate("{}");
 
         Assert.False(outcome.Succeeded);
-        Assert.Contains(outcome.Errors, e => e.Contains("classification", StringComparison.Ordinal));
-        Assert.Contains(outcome.Errors, e => e.Contains("confidence", StringComparison.Ordinal));
-        Assert.Contains(outcome.Errors, e => e.Contains("severity", StringComparison.Ordinal));
-        Assert.Contains(outcome.Errors, e => e.Contains("reasons", StringComparison.Ordinal));
+        foreach (var field in new[] { "verdict", "severity", "confidence", "evidence_ids", "reason" })
+        {
+            Assert.Contains(outcome.Errors, e => e.Contains(field, StringComparison.Ordinal));
+        }
     }
 
     [Fact]
-    public void Reasons_with_non_string_entries_are_rejected()
+    public void Evidence_ids_with_non_string_entries_are_rejected()
     {
-        var outcome = _validator.Validate("""
-            { "classification": "spam", "confidence": 0.9, "severity": 5, "reasons": ["ok", 42] }
-            """);
+        Assert.False(_validator.Validate(Json(evidence: "[\"evidence_1\", 42]")).Succeeded);
+    }
 
-        Assert.False(outcome.Succeeded);
+    [Fact]
+    public void Too_many_evidence_ids_are_rejected()
+    {
+        var ids = string.Join(",", Enumerable.Range(1, ClassificationOutputValidator.MaxEvidenceIds + 1).Select(i => $"\"event_{i}\""));
+        Assert.False(_validator.Validate(Json(evidence: $"[{ids}]")).Succeeded);
     }
 
     [Fact]
     public void Oversized_output_is_rejected()
     {
-        var huge = "{ \"classification\": \"" + new string('a', ClassificationOutputValidator.MaxOutputLength) + "\" }";
+        var huge = "{ \"reason\": \"" + new string('a', ClassificationOutputValidator.MaxOutputLength) + "\" }";
         var outcome = _validator.Validate(huge);
 
         Assert.False(outcome.Succeeded);
@@ -153,9 +152,7 @@ public sealed class ClassificationOutputValidatorTests
     [Fact]
     public void Failure_never_carries_partial_output()
     {
-        var outcome = _validator.Validate("""
-            { "classification": "spam", "confidence": 2.0, "severity": 5, "reasons": [] }
-            """);
+        var outcome = _validator.Validate(Json(confidence: "2.0"));
 
         Assert.False(outcome.Succeeded);
         Assert.Null(outcome.Output);

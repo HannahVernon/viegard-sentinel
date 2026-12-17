@@ -696,6 +696,14 @@ public sealed class LocalModelAdvisorConsultRow
 
     public double? PromptMaxConfidenceDelta { get; set; }
 
+    public string? ResponseVerdict { get; set; }
+
+    public string? ResponseEvidenceIdsJson { get; set; }
+
+    public string? ResponseReason { get; set; }
+
+    public string? ResponseJson { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 }
 

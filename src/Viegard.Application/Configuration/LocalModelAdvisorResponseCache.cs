@@ -28,10 +28,9 @@ public sealed record LocalModelAdvisorResponseCacheEntry
 
     public ValidatedClassificationOutput ToOutput() => new()
     {
-        Category = string.Empty,
         Severity = Severity,
         Confidence = Confidence,
-        Reasons = Reasons,
+        Reason = Reasons.FirstOrDefault() ?? string.Empty,
     };
 
     public static LocalModelAdvisorResponseCacheEntry FromOutput(

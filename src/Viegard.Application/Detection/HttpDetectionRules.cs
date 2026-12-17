@@ -105,8 +105,10 @@ public sealed class SqlInjectionHttpDetectionRule(DetectionOptions options) : ID
         ("benchmark(", "time-delay SQL function", 0.8),
         ("information_schema", "database metadata table reference", 0.8),
         ("/**/", "SQL comment obfuscation marker", 0.6),
-        ("%27", "URL-encoded quote in a SQL injection context", 0.35),
     ];
+
+    private static readonly string[] SqlWordsAfterQuote = ["or", "and", "union", "select"];
+    private static readonly string[] SqlSymbolsAfterQuote = [";", "--", ")", "#", "=", "||", "/*"];
 
     public string RuleId => "http.sql-injection";
 
@@ -130,6 +132,15 @@ public sealed class SqlInjectionHttpDetectionRule(DetectionOptions options) : ID
             }
         }
 
+        if (ContainsQuoteBeforeSqlSyntax(decoded))
+        {
+            evidence.Add(DetectionText.Evidence(
+                RuleId,
+                "quote followed by SQL syntax in the decoded URI.",
+                0.35,
+                e.Id));
+        }
+
         if (ContainsHexLiteral(uri) || ContainsHexLiteral(decoded))
         {
             evidence.Add(DetectionText.Evidence(
@@ -140,6 +151,39 @@ public sealed class SqlInjectionHttpDetectionRule(DetectionOptions options) : ID
         }
 
         return DetectionText.Cap(evidence, options);
+    }
+
+    // A lone quote is common in prose (for example "Didn't"), so only a quote followed by SQL syntax counts.
+    private static bool ContainsQuoteBeforeSqlSyntax(string decoded)
+    {
+        var text = decoded.AsSpan();
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '\'')
+            {
+                continue;
+            }
+
+            var rest = text[(i + 1)..].TrimStart();
+            foreach (var symbol in SqlSymbolsAfterQuote)
+            {
+                if (rest.StartsWith(symbol, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            foreach (var word in SqlWordsAfterQuote)
+            {
+                if (rest.StartsWith(word, StringComparison.OrdinalIgnoreCase)
+                    && (rest.Length == word.Length || !char.IsLetterOrDigit(rest[word.Length])))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool ContainsHexLiteral(string value)

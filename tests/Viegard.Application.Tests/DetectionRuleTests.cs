@@ -75,6 +75,16 @@ public sealed class DetectionRuleTests
     }
 
     [Fact]
+    public void Sql_injection_rule_ignores_lone_apostrophe_in_prose_but_flags_quote_before_sql_syntax()
+    {
+        var rule = new SqlInjectionHttpDetectionRule(_options);
+
+        Assert.Empty(rule.Evaluate(HttpEvent(uri: "/send?text=Didn%27t+Find+Bugs")));
+        Assert.NotEmpty(rule.Evaluate(HttpEvent(uri: "/item?id=1%27%20or%20x")));
+        Assert.NotEmpty(rule.Evaluate(HttpEvent(uri: "/item?id=1%27--")));
+    }
+
+    [Fact]
     public void Hostile_large_uri_is_processed_without_regex_backtracking()
     {
         var uri = "/" + new string('a', 4096) + "%27%20or%201=1" + new string('b', 4096);

@@ -304,7 +304,7 @@ public sealed class ImapMailSource(
     private async Task WaitForNewMailAsync(ImapClient client, CancellationToken cancellationToken)
     {
         var idleUsable = account.UseIdle
-            && client.Capabilities.HasFlag(ImapCapabilities.Idle)
+            && client.Capabilities.Contains(ImapCapability.Idle)
             && _consecutiveIdleFailures < account.IdleFailureThreshold;
 
         if (!idleUsable)

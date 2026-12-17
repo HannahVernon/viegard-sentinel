@@ -152,6 +152,7 @@ Decisions are never rewritten.  If a later change invalidates an earlier decisio
 - **Date:** 2026-08-18 (Phase 2: Architecture)
 - **Decision:** the project owner approved the ARCHITECTURE.md proposal as amended through D-0016, including its five assumptions: (1) two-container-plus deployment; (2) no inbound listener on pipeline hosts, admin-to-pipeline communication via shared persistence and a durable command queue; (3) broker-semantics queue port with in-process channels first; (4) MailKit (supply-chain review completed 2026-08-18: version 4.17.0, MIT, low risk); (5) role-configurable process topology with singleton correlator and policy/action engine.
 - **Consequences:** Phase 3 (Skeleton) may begin: solution structure, configuration, logging, secrets abstraction, event model, plugin interfaces, health model, audit model, and test infrastructure.
+- **Amendment (2026-12-17, MailKit 5.1.1):** MailKit was upgraded from 4.17.0 to 5.1.1 (MIT, same maintainer; 5.1.1 was released 2026-12-16 and includes TLS and SCRAM hardening).  MailKit 5.x no longer depends on BouncyCastle and uses MimeKit.Core, so BouncyCastle.Cryptography and the System.Security.Cryptography.Pkcs pin were removed.  The only code change was `ImapCapabilities.HasFlag(Idle)` becoming `Capabilities.Contains(ImapCapability.Idle)`.
 - **Approval:** Explicitly approved by the project owner ("lets gooo").
 
 ## D-0018: Prompt-injection and AI-output validation implementation approach

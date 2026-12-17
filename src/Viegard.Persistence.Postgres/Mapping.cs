@@ -922,6 +922,9 @@ internal static class Mapping
         InjectionDetected = record.InjectionDetected,
         InjectionCategoriesJson = ToJson(record.InjectionCategories),
         AdvisorSkippedForInjection = record.AdvisorSkippedForInjection,
+        PromptTemplateVersion = record.PromptTemplateVersion,
+        PromptMaxSeverityDelta = record.PromptMaxSeverityDelta,
+        PromptMaxConfidenceDelta = record.PromptMaxConfidenceDelta,
         CreatedAt = Utc(record.CreatedAt),
     };
 
@@ -944,6 +947,9 @@ internal static class Mapping
         InjectionDetected = row.InjectionDetected,
         InjectionCategories = FromJson<List<string>>(row.InjectionCategoriesJson),
         AdvisorSkippedForInjection = row.AdvisorSkippedForInjection,
+        PromptTemplateVersion = row.PromptTemplateVersion,
+        PromptMaxSeverityDelta = row.PromptMaxSeverityDelta,
+        PromptMaxConfidenceDelta = row.PromptMaxConfidenceDelta,
         CreatedAt = row.CreatedAt,
     };
 

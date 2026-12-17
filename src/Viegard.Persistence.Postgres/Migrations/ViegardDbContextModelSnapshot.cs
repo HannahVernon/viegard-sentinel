@@ -1636,6 +1636,18 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("outcome");
 
+                    b.Property<double?>("PromptMaxConfidenceDelta")
+                        .HasColumnType("double precision")
+                        .HasColumnName("prompt_max_confidence_delta");
+
+                    b.Property<int?>("PromptMaxSeverityDelta")
+                        .HasColumnType("integer")
+                        .HasColumnName("prompt_max_severity_delta");
+
+                    b.Property<string>("PromptTemplateVersion")
+                        .HasColumnType("text")
+                        .HasColumnName("prompt_template_version");
+
                     b.Property<bool>("ServedFromCache")
                         .HasColumnType("boolean")
                         .HasColumnName("served_from_cache");

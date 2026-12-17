@@ -55,6 +55,7 @@ Path | Returns
 `GET /api/v1/advisor/summary` | Local-model advisor configuration (enabled, endpoint, model, temperature, timeout, invocation band, clamp deltas, response cache enabled/TTL, ensemble enabled, second model endpoint/model, settings version), per-category `categoryOverrides`, `activePromptTemplate`, and outcome counts, cache hits, escalation rate, failures, and latency over 1h/24h/7d/all-time windows
 `GET /api/v1/advisor/consults` | Local-model advisor consult records (append-only observability rows, including nullable ensemble detail)
 `GET /api/v1/advisor/consults/{id}` | One advisor consult record
+`GET /api/v1/advisor/consults/{id}/prompt` | The prompt rebuilt for a consult, as JSON or plain text with `?format=text`.  Uses the recorded template version and delta settings and the incident's current evidence and events; 404 when none was built or the incident or template is gone
 `GET /api/v1/advisor/consults/by-classification/{id}` | The advisor consult recorded for a classification, if any
 `GET /api/v1/audit` | Audit ledger records
 `GET /api/v1/bans` | Active bans and the 50 most recent ban actions

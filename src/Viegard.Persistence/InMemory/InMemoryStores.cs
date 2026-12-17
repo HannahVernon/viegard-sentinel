@@ -1154,7 +1154,8 @@ internal static class InMemoryPaging
             var search = SearchQuery.Parse(text);
             if (!search.IsEmpty)
             {
-                query = query.Where(item => Matches(search, item.Rationale));
+                var field = filter?.SearchField ?? DecisionSearchField.All;
+                query = query.Where(item => Matches(search, DecisionSearchValues(item, field)));
             }
         }
 
@@ -1243,6 +1244,15 @@ internal static class InMemoryPaging
             ? getId(ordered[(int)boundaryIndex])
             : null;
     }
+
+    private static string[] DecisionSearchValues(Decision item, DecisionSearchField field) => field switch
+    {
+        DecisionSearchField.Rationale => [item.Rationale],
+        DecisionSearchField.Id => [item.Id.ToString("D"), item.Id.ToString("N")],
+        DecisionSearchField.TargetIp => [item.AuthorizedTargetIp ?? string.Empty],
+        DecisionSearchField.ReviewedBy => [item.ReviewedBy ?? string.Empty],
+        _ => [item.Rationale, item.Id.ToString("D"), item.Id.ToString("N"), item.AuthorizedTargetIp ?? string.Empty, item.ReviewedBy ?? string.Empty],
+    };
 
     private static bool Matches(SearchQuery query, params string[] values) =>
         query.Groups.Any(group =>

@@ -644,6 +644,12 @@ public sealed class PostgresIntegrationTests : IAsyncLifetime
         var severityJumpPage = await decisionStore.ListPageAsync(severityJumpCursor, pageSize: 2, filter: decisionFilter, sort: severitySort);
         Assert.Equal(severityPage2.Items.Select(d => d.Id), severityJumpPage.Items.Select(d => d.Id));
 
+        var idSearchPage = await decisionStore.ListPageAsync(
+            beforeId: null,
+            pageSize: 10,
+            filter: new DecisionListFilter(decisionB.Id.ToString("N"), null, SearchField: DecisionSearchField.Id));
+        Assert.Equal(decisionB.Id, Assert.Single(idSearchPage.Items).Id);
+
         var minSeverityFilter = new DecisionListFilter(prefix, null, MinSeverity: 5);
         var minSeverityPage = await decisionStore.ListPageAsync(beforeId: null, pageSize: 10, filter: minSeverityFilter, sort: severitySort);
         Assert.Equal([decisionC.Id, decisionB.Id], minSeverityPage.Items.Select(d => d.Id));

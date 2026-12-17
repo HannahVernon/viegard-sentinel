@@ -88,6 +88,7 @@
                         <th>Latency</th>
                         <th>Model</th>
                         <th>Ensemble detail</th>
+                        <th>Response</th>
                         <th>Prompt</th>
                     </tr>
                 </thead>
@@ -105,6 +106,34 @@
                             <td>@FormatLatency(consult.LatencyMs)</td>
                             <td>@(consult.ModelId ?? "-")</td>
                             <td>@FormatEnsembleDetail(consult.EnsembleDetail)</td>
+                            <td>
+                                @if (consult.ResponseVerdict is not null || consult.ResponseReason is not null || consult.ResponseJson is not null)
+                                {
+                                    @if (consult.ResponseVerdict is not null)
+                                    {
+                                        <strong>@consult.ResponseVerdict</strong>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(consult.ResponseReason))
+                                    {
+                                        <div class="small">@consult.ResponseReason</div>
+                                    }
+                                    <details>
+                                        <summary class="small">Raw response</summary>
+                                        @if (consult.ResponseEvidenceIds is { Count: > 0 })
+                                        {
+                                            <div class="small">Cited: @string.Join(", ", consult.ResponseEvidenceIds)</div>
+                                        }
+                                        @if (consult.ResponseJson is not null)
+                                        {
+                                            <pre class="rationale-detail-text">@consult.ResponseJson</pre>
+                                        }
+                                    </details>
+                                }
+                                else
+                                {
+                                    <span class="small">-</span>
+                                }
+                            </td>
                             <td>
                                 @if (consult.PromptTemplateVersion is not null)
                                 {
@@ -128,7 +157,7 @@
                         @if (consult.PromptTemplateVersion is not null)
                         {
                             <tr id="@($"advisor-prompt-{consult.Id:N}")" class="details-row" data-prompt-detail="@consult.Id.ToString("N")" hidden>
-                                <td colspan="11">
+                                <td colspan="12">
                                     <p class="small" data-prompt-status>Loading...</p>
                                     <p class="small">Rebuilt from template version <code>@consult.PromptTemplateVersion</code> and the incident's current evidence and events.  The data-block boundary token changes on each rebuild.</p>
                                     <button type="button" class="button-secondary" data-prompt-copy="@consult.Id.ToString("N")" hidden>Copy prompt</button>

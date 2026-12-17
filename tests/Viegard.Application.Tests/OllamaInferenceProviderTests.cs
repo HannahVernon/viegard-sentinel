@@ -17,7 +17,7 @@ public sealed class OllamaInferenceProviderTests
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent("""
-                {"model":"qwen-test:latest","message":{"role":"assistant","content":"{\"classification\":\"x\",\"confidence\":0.7,\"severity\":7,\"reasons\":[\"r\"]}"}}
+                {"model":"qwen-test:latest","message":{"role":"assistant","content":"{\"verdict\":\"raise\",\"severity\":7,\"confidence\":0.7,\"evidence_ids\":[],\"reason\":\"r\"}"}}
                 """),
         });
         var provider = await CreateProviderAsync(handler);
@@ -157,6 +157,8 @@ public sealed class OllamaInferenceProviderTests
             new PromptVariable { Name = "max_severity_delta", Value = "3", Trust = PromptTrust.Application },
             new PromptVariable { Name = "max_confidence_delta", Value = "0.2", Trust = PromptTrust.Application },
             new PromptVariable { Name = "output_schema", Value = "schema", Trust = PromptTrust.System },
+            new PromptVariable { Name = "incident_event_count", Value = "3", Trust = PromptTrust.Application },
+            new PromptVariable { Name = "incident_window_seconds", Value = "12", Trust = PromptTrust.Application },
             new PromptVariable { Name = "evidence", Value = "hostile request", Trust = PromptTrust.UntrustedObservedData },
         ],
         OutputSchemaId = AdvisoryIncidentClassifier.OutputSchemaId,

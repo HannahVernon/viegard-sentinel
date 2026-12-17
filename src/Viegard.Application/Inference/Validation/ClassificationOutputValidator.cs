@@ -2,20 +2,30 @@ using System.Text.Json;
 
 namespace Viegard.Application.Inference.Validation;
 
+/// <summary>The direction of change the model proposes relative to the base classification.</summary>
+public enum AdvisorVerdict
+{
+    Raise,
+    Hold,
+    Lower,
+}
+
 /// <summary>Successfully validated classification fields from model output.</summary>
 public sealed record ValidatedClassificationOutput
 {
-    public required string Category { get; init; }
+    /// <summary>Null for outputs replayed from the response cache, which stores only the numeric result.</summary>
+    public AdvisorVerdict? Verdict { get; init; }
 
     public required double Confidence { get; init; }
 
     public required int Severity { get; init; }
 
-    public required IReadOnlyList<string> Reasons { get; init; }
+    /// <summary>Names of the observed-data blocks (<c>evidence_N</c>, <c>event_N</c>) the model cites.</summary>
+    public IReadOnlyList<string> EvidenceIds { get; init; } = [];
 
-    public string? RecommendedAction { get; init; }
+    public required string Reason { get; init; }
 
-    public double? Uncertainty { get; init; }
+    public IReadOnlyList<string> Reasons => string.IsNullOrWhiteSpace(Reason) ? [] : [Reason];
 }
 
 /// <summary>Result of validating raw model output; failure carries reasons, never partial data.</summary>
@@ -43,12 +53,11 @@ public sealed record ValidationOutcome
 ///
 /// Accepted shape (all other top-level properties are rejected):
 /// {
-///   "classification": string (required, non-empty),
-///   "confidence": number in [0,1] (required),
+///   "verdict": "raise" | "hold" | "lower" (required),
 ///   "severity": integer in [0,10] (required),
-///   "reasons": array of non-empty strings (required, may be empty array),
-///   "recommended_action": string (optional),
-///   "uncertainty": number in [0,1] (optional)
+///   "confidence": number in [0,1] (required),
+///   "evidence_ids": array of strings (required, may be empty),
+///   "reason": non-empty string (required; longer values are truncated)
 /// }
 /// </summary>
 public sealed class ClassificationOutputValidator
@@ -56,9 +65,15 @@ public sealed class ClassificationOutputValidator
     /// <summary>Upper bound on raw model output; oversized responses are rejected outright.</summary>
     public const int MaxOutputLength = 65_536;
 
+    public const int MaxReasonLength = 500;
+
+    public const int MaxEvidenceIds = 32;
+
+    private const int MaxEvidenceIdLength = 64;
+
     private static readonly string[] KnownProperties =
     [
-        "classification", "confidence", "severity", "reasons", "recommended_action", "uncertainty",
+        "verdict", "severity", "confidence", "evidence_ids", "reason",
     ];
 
     public ValidationOutcome Validate(string? rawOutput)
@@ -103,26 +118,34 @@ public sealed class ClassificationOutputValidator
                 }
             }
 
-            var category = RequireString(root, "classification", errors);
+            var verdict = RequireVerdict(root, errors);
             var confidence = RequireNumber(root, "confidence", 0.0, 1.0, errors);
             var severity = RequireInteger(root, "severity", 0, 10, errors);
-            var reasons = RequireStringArray(root, "reasons", errors);
-            var recommendedAction = OptionalString(root, "recommended_action", errors);
-            var uncertainty = OptionalNumber(root, "uncertainty", 0.0, 1.0, errors);
+            var evidenceIds = RequireStringArray(root, "evidence_ids", errors);
+            var reason = RequireString(root, "reason", errors);
+            if (evidenceIds is not null && evidenceIds.Count > MaxEvidenceIds)
+            {
+                errors.Add($"Property 'evidence_ids' must contain at most {MaxEvidenceIds} entries.");
+            }
+
+            if (evidenceIds is not null && evidenceIds.Any(id => id.Length > MaxEvidenceIdLength))
+            {
+                errors.Add($"Property 'evidence_ids' entries must be at most {MaxEvidenceIdLength} characters.");
+            }
 
             if (errors.Count > 0)
             {
                 return ValidationOutcome.Failure([.. errors]);
             }
 
+            var trimmedReason = reason!.Trim();
             return ValidationOutcome.Success(new ValidatedClassificationOutput
             {
-                Category = category!,
+                Verdict = verdict!.Value,
                 Confidence = confidence!.Value,
                 Severity = severity!.Value,
-                Reasons = reasons!,
-                RecommendedAction = recommendedAction,
-                Uncertainty = uncertainty,
+                EvidenceIds = evidenceIds!.Distinct(StringComparer.Ordinal).ToList(),
+                Reason = trimmedReason.Length <= MaxReasonLength ? trimmedReason : trimmedReason[..MaxReasonLength],
             });
         }
     }
@@ -161,20 +184,23 @@ public sealed class ClassificationOutputValidator
         return element.GetString();
     }
 
-    private static string? OptionalString(JsonElement root, string name, List<string> errors)
+    private static AdvisorVerdict? RequireVerdict(JsonElement root, List<string> errors)
     {
-        if (!root.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null)
+        var text = RequireString(root, "verdict", errors);
+        if (text is null)
         {
             return null;
         }
 
-        if (element.ValueKind != JsonValueKind.String)
+        switch (text)
         {
-            errors.Add($"Property '{name}' must be a string when present.");
-            return null;
+            case "raise": return AdvisorVerdict.Raise;
+            case "hold": return AdvisorVerdict.Hold;
+            case "lower": return AdvisorVerdict.Lower;
+            default:
+                errors.Add("Property 'verdict' must be one of: raise, hold, lower.");
+                return null;
         }
-
-        return element.GetString();
     }
 
     private static double? RequireNumber(JsonElement root, string name, double min, double max, List<string> errors)
@@ -188,28 +214,6 @@ public sealed class ClassificationOutputValidator
         if (element.ValueKind != JsonValueKind.Number || !element.TryGetDouble(out var value) || double.IsNaN(value))
         {
             errors.Add($"Property '{name}' must be a number.");
-            return null;
-        }
-
-        if (value < min || value > max)
-        {
-            errors.Add($"Property '{name}' must be within [{min}, {max}].");
-            return null;
-        }
-
-        return value;
-    }
-
-    private static double? OptionalNumber(JsonElement root, string name, double min, double max, List<string> errors)
-    {
-        if (!root.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null)
-        {
-            return null;
-        }
-
-        if (element.ValueKind != JsonValueKind.Number || !element.TryGetDouble(out var value) || double.IsNaN(value))
-        {
-            errors.Add($"Property '{name}' must be a number when present.");
             return null;
         }
 

@@ -234,6 +234,79 @@ public sealed class AdvisoryIncidentClassifierTests
     }
 
     [Fact]
+    public async Task Raise_that_cites_no_known_evidence_keeps_base_values()
+    {
+        var fixture = await CreateFixtureAsync(Settings(maxSeverityDelta: 3, maxConfidenceDelta: 0.2));
+        fixture.Provider.RawOutput = Output(severity: 9, confidence: 0.9, "uncited", evidence: "\"evidence_99\"");
+
+        var outcome = await fixture.Classifier.ClassifyAsync(Subject(fixture.Incident.Id));
+
+        var classification = Assert.IsType<Classification>(outcome.Classification);
+        Assert.Equal(6, classification.Severity);
+        Assert.Equal(0.6, classification.Confidence, precision: 10);
+        var record = Assert.Single(fixture.Diagnostics.Records);
+        Assert.Equal(AdvisorConsultOutcome.NoChange, record.Outcome);
+        Assert.Equal("raise", record.ResponseVerdict);
+        Assert.Empty(record.ResponseEvidenceIds!);
+    }
+
+    [Fact]
+    public async Task Hold_verdict_keeps_base_values_even_when_numbers_differ()
+    {
+        var fixture = await CreateFixtureAsync(Settings(maxSeverityDelta: 3, maxConfidenceDelta: 0.2));
+        fixture.Provider.RawOutput = Output(severity: 9, confidence: 0.9, "no change warranted", verdict: "hold");
+
+        var outcome = await fixture.Classifier.ClassifyAsync(Subject(fixture.Incident.Id));
+
+        var classification = Assert.IsType<Classification>(outcome.Classification);
+        Assert.Equal(6, classification.Severity);
+        Assert.Equal(0.6, classification.Confidence, precision: 10);
+    }
+
+    [Fact]
+    public async Task Raise_verdict_never_lowers_values()
+    {
+        var fixture = await CreateFixtureAsync(Settings(maxSeverityDelta: 3, maxConfidenceDelta: 0.2));
+        fixture.Provider.RawOutput = Output(severity: 2, confidence: 0.1, "contradictory", verdict: "raise");
+
+        var outcome = await fixture.Classifier.ClassifyAsync(Subject(fixture.Incident.Id));
+
+        var classification = Assert.IsType<Classification>(outcome.Classification);
+        Assert.Equal(6, classification.Severity);
+        Assert.Equal(0.6, classification.Confidence, precision: 10);
+    }
+
+    [Fact]
+    public async Task Consult_records_parsed_response_and_raw_json()
+    {
+        var fixture = await CreateFixtureAsync(Settings(maxSeverityDelta: 3, maxConfidenceDelta: 0.2));
+        var raw = Output(severity: 8, confidence: 0.75, "combined indicators");
+        fixture.Provider.RawOutput = raw;
+
+        await fixture.Classifier.ClassifyAsync(Subject(fixture.Incident.Id));
+
+        var record = Assert.Single(fixture.Diagnostics.Records);
+        Assert.Equal("raise", record.ResponseVerdict);
+        Assert.Equal(["evidence_1"], record.ResponseEvidenceIds);
+        Assert.Equal("combined indicators", record.ResponseReason);
+        Assert.Equal(raw, record.ResponseJson);
+    }
+
+    [Fact]
+    public async Task Invalid_output_is_still_recorded_as_raw_response()
+    {
+        var fixture = await CreateFixtureAsync(Settings());
+        fixture.Provider.RawOutput = "I think this is a scan.";
+
+        await fixture.Classifier.ClassifyAsync(Subject(fixture.Incident.Id));
+
+        var record = Assert.Single(fixture.Diagnostics.Records);
+        Assert.Equal(AdvisorConsultOutcome.InvalidOutput, record.Outcome);
+        Assert.Null(record.ResponseVerdict);
+        Assert.Equal("\"I think this is a scan.\"", record.ResponseJson);
+    }
+
+    [Fact]
     public async Task Clamp_caps_model_raise()
     {
         var fixture = await CreateFixtureAsync(Settings(maxSeverityDelta: 2, maxConfidenceDelta: 0.1));
@@ -907,8 +980,9 @@ public sealed class AdvisoryIncidentClassifierTests
         SubjectId = incidentId,
     };
 
-    private static string Output(int severity, double confidence, string reason) =>
-        $$"""{"classification":"command-injection","confidence":{{confidence.ToString(System.Globalization.CultureInfo.InvariantCulture)}},"severity":{{severity}},"reasons":["{{reason}}"],"recommended_action":"do-not-use"}""";
+    // The fixture's deterministic base severity is 6, so the default verdict follows the direction of the requested severity.
+    private static string Output(int severity, double confidence, string reason, string? verdict = null, string evidence = "\"evidence_1\"") =>
+        $$"""{"verdict":"{{verdict ?? (severity < 6 ? "lower" : severity == 6 ? "hold" : "raise")}}","confidence":{{confidence.ToString(System.Globalization.CultureInfo.InvariantCulture)}},"severity":{{severity}},"evidence_ids":[{{evidence}}],"reason":"{{reason}}"}""";
 
     private sealed record Fixture(
         AdvisoryIncidentClassifier Classifier,

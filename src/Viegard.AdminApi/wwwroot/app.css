@@ -1185,6 +1185,10 @@ tr[id^="decision-"]:focus:not(:focus-visible) {
     overflow-wrap: normal;
 }
 
+.data-table td.nowrap {
+    white-space: nowrap;
+}
+
 .data-table th {
     background: var(--bg-raised);
     color: var(--muted);

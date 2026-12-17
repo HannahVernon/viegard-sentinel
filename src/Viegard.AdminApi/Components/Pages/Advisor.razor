@@ -96,15 +96,15 @@
                     @foreach (var consult in _recent)
                     {
                         <tr>
-                            <td>@Display.Format(consult.CreatedAt)</td>
-                            <td><span class="@OutcomeCss(consult.Outcome)">@OutcomeLabel(consult.Outcome)</span></td>
-                            <td>@(consult.ServedFromCache ? "Hit" : "-")</td>
-                            <td>@InjectionLabel(consult)</td>
-                            <td>@consult.Category</td>
-                            <td>@consult.BaseSeverity &rarr; @consult.FinalSeverity</td>
-                            <td>@FormatConfidence(consult.BaseConfidence) &rarr; @FormatConfidence(consult.FinalConfidence)</td>
-                            <td>@FormatLatency(consult.LatencyMs)</td>
-                            <td>@(consult.ModelId ?? "-")</td>
+                            <td class="keep-words nowrap">@Display.Format(consult.CreatedAt)</td>
+                            <td class="keep-words"><span class="@OutcomeCss(consult.Outcome)">@OutcomeLabel(consult.Outcome)</span></td>
+                            <td class="keep-words">@(consult.ServedFromCache ? "Hit" : "-")</td>
+                            <td class="keep-words">@InjectionLabel(consult)</td>
+                            <td class="keep-words">@consult.Category</td>
+                            <td class="keep-words">@consult.BaseSeverity &rarr; @consult.FinalSeverity</td>
+                            <td class="keep-words">@FormatConfidence(consult.BaseConfidence) &rarr; @FormatConfidence(consult.FinalConfidence)</td>
+                            <td class="keep-words">@FormatLatency(consult.LatencyMs)</td>
+                            <td class="keep-words">@(consult.ModelId ?? "-")</td>
                             <td>@FormatEnsembleDetail(consult.EnsembleDetail)</td>
                             <td>
                                 @if (consult.ResponseVerdict is not null || consult.ResponseReason is not null || consult.ResponseJson is not null)

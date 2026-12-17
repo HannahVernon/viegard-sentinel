@@ -134,7 +134,9 @@ public sealed class OllamaInferenceProvider(
             evidence_ids = new
             {
                 type = "array",
-                items = new { type = "string" },
+                items = new { type = "string", maxLength = 64 },
+                maxItems = 5,
+                uniqueItems = true,
             },
             reason = new { type = "string", maxLength = 500 },
         },

@@ -1540,6 +1540,10 @@ th[aria-sort="descending"] button.client-sort::after {
     overflow-wrap: anywhere;
 }
 
+pre.rationale-detail-text {
+    white-space: pre-wrap;
+}
+
 .rationale-events {
     margin-top: 0.75rem;
 }

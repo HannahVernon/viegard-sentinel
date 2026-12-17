@@ -75,6 +75,29 @@ public sealed class DetectionRuleTests
     }
 
     [Fact]
+    public void Sql_injection_rule_ignores_lone_apostrophe_in_prose_but_flags_quote_before_sql_syntax()
+    {
+        var rule = new SqlInjectionHttpDetectionRule(_options);
+
+        Assert.Empty(rule.Evaluate(HttpEvent(uri: "/send?text=Didn%27t+Find+Bugs")));
+        Assert.NotEmpty(rule.Evaluate(HttpEvent(uri: "/item?id=1%27%20or%20x")));
+        Assert.NotEmpty(rule.Evaluate(HttpEvent(uri: "/item?id=1%27--")));
+    }
+
+    [Fact]
+    public void Sensitive_path_rule_requires_a_segment_boundary_after_the_term()
+    {
+        var rule = new SensitivePathHttpDetectionRule(_options);
+
+        Assert.Empty(rule.Evaluate(HttpEvent(uri: "/basics/backup-recovery-part-1-recovery-models?share=facebook")));
+        Assert.Empty(rule.Evaluate(HttpEvent(uri: "/wp-admin/admin-ajax.php")));
+        Assert.NotEmpty(rule.Evaluate(HttpEvent(uri: "/backup")));
+        Assert.NotEmpty(rule.Evaluate(HttpEvent(uri: "/backup/")));
+        Assert.NotEmpty(rule.Evaluate(HttpEvent(uri: "/backup.sql?x=1")));
+        Assert.NotEmpty(rule.Evaluate(HttpEvent(uri: "/site/admin/login")));
+    }
+
+    [Fact]
     public void Hostile_large_uri_is_processed_without_regex_backtracking()
     {
         var uri = "/" + new string('a', 4096) + "%27%20or%201=1" + new string('b', 4096);

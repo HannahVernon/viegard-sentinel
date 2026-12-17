@@ -23,8 +23,7 @@ public sealed class SensitivePathHttpDetectionRule(DetectionOptions options) : I
         foreach (var term in DetectionText.ValidTerms(options.SensitivePaths))
         {
             if (seen.Add(term.Value)
-                && (path.Contains(term.Value, StringComparison.OrdinalIgnoreCase)
-                    || decodedPath.Contains(term.Value, StringComparison.OrdinalIgnoreCase)))
+                && (ContainsAtBoundary(path, term.Value) || ContainsAtBoundary(decodedPath, term.Value)))
             {
                 evidence.Add(DetectionText.Evidence(
                     RuleId,
@@ -36,6 +35,32 @@ public sealed class SensitivePathHttpDetectionRule(DetectionOptions options) : I
 
         return DetectionText.Cap(evidence, options);
     }
+
+    // A term such as "/backup" must end a path segment or file stem, so "/backup-recovery-part-1" is not a probe.
+    private static bool ContainsAtBoundary(string path, string term)
+    {
+        var start = 0;
+        while (start <= path.Length - term.Length)
+        {
+            var index = path.IndexOf(term, start, StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            var end = index + term.Length;
+            if (term.EndsWith('/') || end == path.Length || !IsNameCharacter(path[end]))
+            {
+                return true;
+            }
+
+            start = index + 1;
+        }
+
+        return false;
+    }
+
+    private static bool IsNameCharacter(char c) => char.IsLetterOrDigit(c) || c is '-' or '_';
 }
 
 public sealed class PathTraversalHttpDetectionRule(DetectionOptions options) : IDetectionRule
@@ -105,8 +130,10 @@ public sealed class SqlInjectionHttpDetectionRule(DetectionOptions options) : ID
         ("benchmark(", "time-delay SQL function", 0.8),
         ("information_schema", "database metadata table reference", 0.8),
         ("/**/", "SQL comment obfuscation marker", 0.6),
-        ("%27", "URL-encoded quote in a SQL injection context", 0.35),
     ];
+
+    private static readonly string[] SqlWordsAfterQuote = ["or", "and", "union", "select"];
+    private static readonly string[] SqlSymbolsAfterQuote = [";", "--", ")", "#", "=", "||", "/*"];
 
     public string RuleId => "http.sql-injection";
 
@@ -130,6 +157,15 @@ public sealed class SqlInjectionHttpDetectionRule(DetectionOptions options) : ID
             }
         }
 
+        if (ContainsQuoteBeforeSqlSyntax(decoded))
+        {
+            evidence.Add(DetectionText.Evidence(
+                RuleId,
+                "quote followed by SQL syntax in the decoded URI.",
+                0.35,
+                e.Id));
+        }
+
         if (ContainsHexLiteral(uri) || ContainsHexLiteral(decoded))
         {
             evidence.Add(DetectionText.Evidence(
@@ -140,6 +176,39 @@ public sealed class SqlInjectionHttpDetectionRule(DetectionOptions options) : ID
         }
 
         return DetectionText.Cap(evidence, options);
+    }
+
+    // A lone quote is common in prose (for example "Didn't"), so only a quote followed by SQL syntax counts.
+    private static bool ContainsQuoteBeforeSqlSyntax(string decoded)
+    {
+        var text = decoded.AsSpan();
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '\'')
+            {
+                continue;
+            }
+
+            var rest = text[(i + 1)..].TrimStart();
+            foreach (var symbol in SqlSymbolsAfterQuote)
+            {
+                if (rest.StartsWith(symbol, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            foreach (var word in SqlWordsAfterQuote)
+            {
+                if (rest.StartsWith(word, StringComparison.OrdinalIgnoreCase)
+                    && (rest.Length == word.Length || !char.IsLetterOrDigit(rest[word.Length])))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool ContainsHexLiteral(string value)

@@ -729,6 +729,14 @@ Decisions are never rewritten.  If a later change invalidates an earlier decisio
 - **Consequences:** Satellites using `VerifyFull` can connect once the certificate names the satellites' target host.  Enabling it recreates `viegard-db`, a short outage.  An operator `command` on `viegard-db` replaces the generated one and must carry the flags.  The firewall rule and `hostssl` `pg_hba.conf` lines remain manual.  Not tested on a real deployment when written.
 - **Approval:** Requested by the project owner after the MVCTMS01 satellite failed with "SSL connection requested" against a server with `ssl=off`.
 
+## D-0102: Quote-before-SQL-syntax rule and stricter advisor raise guidance
+
+- **Date:** 2026-12-17
+- **Decision:** `http.sql-injection` no longer fires on any `%27` or `'`.  It fires on a quote in the decoded URI only when SQL syntax follows (`or`, `and`, `union`, `select`, `;`, `--`, `)`, `#`, `=`, `||`, `/*`), using a span scan with no regex.  `http.sensitive-path` no longer matches a term in the middle of a name: a term that does not end in `/` must be followed by the end of the path or a character that is not a letter, digit, `-` or `_`, so `/backup`, `/backup/` and `/backup.sql` match but `/basics/backup-recovery-part-1` and `/admin-ajax.php` do not.  The built-in advisor template (`local-model-advisor-v1.2`) tells the model that a low base confidence means a weak rule, that evidence restating the rule is not a justification, and that a raise must cite the event block holding the suspicious fragment and quote it in the reason.
+- **Alternatives considered:** Leaving the rule and relying on the model to lower (rejected: a 7B model raised a share link containing "Didn't" from severity 1 to 5); a regex (rejected: the rules avoid regex because of backtracking on hostile 8 KB URIs).
+- **Consequences:** A bare apostrophe in a query string no longer produces evidence, so an injection probe that is only `'` is now missed; the terms `' or 1=1` and a quote before SQL syntax still match.  The stored template revision keeps the old wording until the owner saves the new text in Configuration.  Not tested against a live model.
+- **Approval:** Requested by the project owner (2026-12-17: "do A and B") after the advisor raised a false positive.
+
 ## D-0101: Advisor verdict contract and stored model response
 
 - **Date:** 2026-12-17

@@ -99,7 +99,8 @@ public static class ReadOnlyApiEndpoints
             outcome,
             ParseSeverity(request["minSeverity"]),
             ParseSeverity(request["maxSeverity"]),
-            request["unreviewed"].ToString() is "1" or "true");
+            request["unreviewed"].ToString() is "1" or "true",
+            ListFilterParser.ParseEnum<DecisionSearchField>(request["field"]) ?? DecisionSearchField.All);
         return await ListAsync(query, (cursor, take) => decisions.ListPageAsync(
             cursor,
             take,

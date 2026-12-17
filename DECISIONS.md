@@ -729,6 +729,14 @@ Decisions are never rewritten.  If a later change invalidates an earlier decisio
 - **Consequences:** Satellites using `VerifyFull` can connect once the certificate names the satellites' target host.  Enabling it recreates `viegard-db`, a short outage.  An operator `command` on `viegard-db` replaces the generated one and must carry the flags.  The firewall rule and `hostssl` `pg_hba.conf` lines remain manual.  Not tested on a real deployment when written.
 - **Approval:** Requested by the project owner after the MVCTMS01 satellite failed with "SSL connection requested" against a server with `ssl=off`.
 
+## D-0104: Choose the search field on the Decisions page
+
+- **Date:** 2026-12-17
+- **Decision:** `/decisions` and `GET` decisions list accept `field` (`All`, `Rationale`, `Id`, `TargetIp`, `ReviewedBy`) beside `q`.  The default is `All`.  The ID match ignores dashes and case, so the 32-character value in a MikroTik `viegard-banned` comment (`viegard decision <id>`) finds its decision.  `field` joins the remembered view.
+- **Alternatives considered:** Matching the ID only when the whole term looks like a GUID (rejected: partial IDs would not match); adding policy and classification fields (not requested).
+- **Consequences:** Every existing search now also examines ID, target IP and reviewer, so a term may match more rows than before.  The ID match casts `id` to text and scans, bounded by the existing 60 s search timeout.  The SQL was not run against a live database when written.
+- **Approval:** Requested by the project owner (2026-12-17: "Search should allow the user to choose what to search, including searching all fields").
+
 ## D-0103: Limit evidence IDs in the Ollama output schema
 
 - **Date:** 2026-12-17

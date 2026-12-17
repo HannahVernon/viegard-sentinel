@@ -28,7 +28,16 @@
     <form method="get" action="/decisions" class="filter-bar" aria-label="Decision filters">
         <label for="decision-filter-q">
             Search
-            <input id="decision-filter-q" name="q" maxlength="@ListFilterText.MaxLength" value="@(_filterText ?? string.Empty)" placeholder="Rationale" />
+            <input id="decision-filter-q" name="q" maxlength="@ListFilterText.MaxLength" value="@(_filterText ?? string.Empty)" placeholder="Rationale, decision ID, target IP" />
+        </label>
+        <label for="decision-filter-field">
+            Search in
+            <select id="decision-filter-field" name="field">
+                @foreach (var option in Enum.GetValues<DecisionSearchField>())
+                {
+                    <option value="@option" selected="@(_searchField == option)">@SearchFieldLabel(option)</option>
+                }
+            </select>
         </label>
         <label for="decision-filter-outcome">
             Outcome
@@ -298,6 +307,7 @@
     private IReadOnlyDictionary<string, string?> _sortHeaderParams = new Dictionary<string, string?>();
     private IReadOnlyDictionary<string, string?> _filterHiddenParams = new Dictionary<string, string?>();
     private string? _filterText;
+    private DecisionSearchField _searchField;
     private bool _searchTimedOut;
     private DecisionOutcome? _outcome;
     private int? _minSeverity;
@@ -349,6 +359,9 @@
 
     [SupplyParameterFromQuery(Name = "q")]
     public string? Q { get; set; }
+
+    [SupplyParameterFromQuery(Name = "field")]
+    public string? FieldRaw { get; set; }
 
     [SupplyParameterFromQuery(Name = "outcome")]
     public string? OutcomeRaw { get; set; }
@@ -408,6 +421,8 @@
             ?? PolicyOptions.Value.Posture.DryRun;
         _take = Take is null ? Display.DefaultPageSize : KeysetPagination.ClampPageSize(Take);
         _filterText = ListFilterText.Normalize(Q);
+        _searchField = ListFilterParser.ParseEnum<DecisionSearchField>(FieldRaw) ?? DecisionSearchField.All;
+        var fieldText = _searchField == DecisionSearchField.All ? null : _searchField.ToString();
         _outcome = ListFilterParser.ParseEnum<DecisionOutcome>(OutcomeRaw);
         _minSeverity = int.TryParse(MinSeverityRaw, out var minSeverity) && minSeverity is >= 1 and <= 10
             ? minSeverity
@@ -432,8 +447,8 @@
         var minSeverityText = _minSeverity?.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var maxSeverityText = _maxSeverity?.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var unreviewedText = _unreviewedOnly ? "1" : null;
-        _filters = new Dictionary<string, string?> { ["q"] = _filterText, ["outcome"] = _outcome?.ToString(), ["minSeverity"] = minSeverityText, ["maxSeverity"] = maxSeverityText, ["unreviewed"] = unreviewedText, ["sort"] = _sortKey, ["dir"] = direction };
-        _sortHeaderParams = new Dictionary<string, string?> { ["q"] = _filterText, ["outcome"] = _outcome?.ToString(), ["minSeverity"] = minSeverityText, ["maxSeverity"] = maxSeverityText, ["unreviewed"] = unreviewedText, ["take"] = take };
+        _filters = new Dictionary<string, string?> {         ["q"] = _filterText, ["field"] = fieldText, ["outcome"] = _outcome?.ToString(), ["minSeverity"] = minSeverityText, ["maxSeverity"] = maxSeverityText, ["unreviewed"] = unreviewedText, ["sort"] = _sortKey, ["dir"] = direction };
+                _sortHeaderParams = new Dictionary<string, string?> { ["q"] = _filterText, ["field"] = fieldText, ["outcome"] = _outcome?.ToString(), ["minSeverity"] = minSeverityText, ["maxSeverity"] = maxSeverityText, ["unreviewed"] = unreviewedText, ["take"] = take };
         _filterHiddenParams = new Dictionary<string, string?> { ["take"] = take, ["sort"] = _sortKey, ["dir"] = direction };
 
         // Persist the current filter and sort as the remembered view.  An empty
@@ -442,7 +457,7 @@
         if (stickyPreferences is not null)
         {
             var currentDecisionsView = BuildDecisionsViewQuery(
-                _filterText, _outcome, minSeverityText, maxSeverityText, _unreviewedOnly, _sortKey, direction);
+                _filterText, fieldText, _outcome, minSeverityText, maxSeverityText, _unreviewedOnly, _sortKey, direction);
             if (currentDecisionsView.Length > 0 && currentDecisionsView != storedDecisionsView)
             {
                 await Users.SavePreferencesAsync(
@@ -451,7 +466,7 @@
             }
         }
 
-        var filter = new DecisionListFilter(_filterText, _outcome, _minSeverity, _maxSeverity, _unreviewedOnly);
+        var filter = new DecisionListFilter(_filterText, _outcome, _minSeverity, _maxSeverity,         _unreviewedOnly, _searchField);
         try
         {
             _currentCursor = Page is { } requestedPage
@@ -522,7 +537,7 @@
 
     private static readonly string[] DecisionsViewParamKeys =
     {
-        "q", "outcome", "minSeverity", "maxSeverity", "unreviewed", "sort", "dir", "take", "cursor", "prev", "page",
+        "q", "field", "outcome", "minSeverity", "maxSeverity", "unreviewed", "sort", "dir", "take", "cursor", "prev", "page",
     };
 
     // A bare visit (the nav link) carries none of these keys, so it triggers a
@@ -545,6 +560,7 @@
     // writes).  Page position and page size are intentionally excluded.
     private static string BuildDecisionsViewQuery(
         string? filterText,
+        string? fieldText,
         DecisionOutcome? outcome,
         string? minSeverity,
         string? maxSeverity,
@@ -563,6 +579,7 @@
         }
 
         Add("q", filterText);
+        Add("field", fieldText);
         Add("outcome", outcome?.ToString());
         Add("minSeverity", minSeverity);
         Add("maxSeverity", maxSeverity);
@@ -571,6 +588,15 @@
         Add("dir", direction);
         return string.Join("&", parts);
     }
+
+    private static string SearchFieldLabel(DecisionSearchField field) => field switch
+    {
+        DecisionSearchField.Rationale => "Rationale",
+        DecisionSearchField.Id => "Decision ID",
+        DecisionSearchField.TargetIp => "Target IP",
+        DecisionSearchField.ReviewedBy => "Reviewed by",
+        _ => "All fields",
+    };
 
     private static string ClassificationSummary(Classification? classification) => classification is null
         ? "not found"

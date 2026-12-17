@@ -15,7 +15,18 @@ public sealed record DecisionListFilter(
     DecisionOutcome? Outcome,
     int? MinSeverity = null,
     int? MaxSeverity = null,
-    bool UnreviewedOnly = false);
+    bool UnreviewedOnly = false,
+    DecisionSearchField SearchField = DecisionSearchField.All);
+
+/// <summary>Which decision fields the free-text search examines.</summary>
+public enum DecisionSearchField
+{
+    All,
+    Rationale,
+    Id,
+    TargetIp,
+    ReviewedBy,
+}
 
 public sealed record AuditListFilter(string? Text, PipelineStage? Stage);
 

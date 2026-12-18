@@ -125,19 +125,20 @@ public sealed class OllamaInferenceProvider(
     {
         type = "object",
         additionalProperties = false,
-        required = new[] { "classification", "confidence", "severity", "reasons" },
+        required = new[] { "verdict", "severity", "confidence", "evidence_ids", "reason" },
         properties = new
         {
-            classification = new { type = "string" },
-            confidence = new { type = "number", minimum = 0, maximum = 1 },
+            verdict = new { type = "string", @enum = new[] { "raise", "hold", "lower" } },
             severity = new { type = "integer", minimum = 0, maximum = 10 },
-            reasons = new
+            confidence = new { type = "number", minimum = 0, maximum = 1 },
+            evidence_ids = new
             {
                 type = "array",
-                items = new { type = "string" },
+                items = new { type = "string", maxLength = 64 },
+                maxItems = 5,
+                uniqueItems = true,
             },
-            recommended_action = new { type = new[] { "string", "null" } },
-            uncertainty = new { type = new[] { "number", "null" }, minimum = 0, maximum = 1 },
+            reason = new { type = "string", maxLength = 500 },
         },
     };
 }

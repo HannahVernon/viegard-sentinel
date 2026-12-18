@@ -79,6 +79,24 @@ public sealed class DecisionStoreTests
     }
 
     [Fact]
+    public async Task ListPageAsync_searches_by_dashless_decision_id_and_selected_field()
+    {
+        var store = new InMemoryDecisionStore(new InMemoryClassificationStore());
+        var target = Decision(DecisionOutcome.ActionAuthorized);
+        await store.AddAsync(target);
+        await store.AddAsync(Decision(DecisionOutcome.ActionAuthorized));
+
+        var byId = await store.ListPageAsync(null, 10, new DecisionListFilter(target.Id.ToString("N"), null));
+        Assert.Equal(target.Id, Assert.Single(byId.Items).Id);
+
+        var idOnly = await store.ListPageAsync(null, 10, new DecisionListFilter(target.Id.ToString("N"), null, SearchField: DecisionSearchField.Id));
+        Assert.Equal(target.Id, Assert.Single(idOnly.Items).Id);
+
+        var wrongField = await store.ListPageAsync(null, 10, new DecisionListFilter(target.Id.ToString("N"), null, SearchField: DecisionSearchField.Rationale));
+        Assert.Empty(wrongField.Items);
+    }
+
+    [Fact]
     public async Task ListPageAsync_sorts_by_severity()
     {
         var classifications = new InMemoryClassificationStore();

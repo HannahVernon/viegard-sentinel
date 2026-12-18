@@ -1648,6 +1648,22 @@ namespace Viegard.Persistence.Postgres.Migrations
                         .HasColumnType("text")
                         .HasColumnName("prompt_template_version");
 
+                    b.Property<string>("ResponseEvidenceIdsJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("response_evidence_ids_json");
+
+                    b.Property<string>("ResponseJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("response_json");
+
+                    b.Property<string>("ResponseReason")
+                        .HasColumnType("text")
+                        .HasColumnName("response_reason");
+
+                    b.Property<string>("ResponseVerdict")
+                        .HasColumnType("text")
+                        .HasColumnName("response_verdict");
+
                     b.Property<bool>("ServedFromCache")
                         .HasColumnType("boolean")
                         .HasColumnName("served_from_cache");

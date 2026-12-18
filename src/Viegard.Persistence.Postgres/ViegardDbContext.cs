@@ -478,6 +478,10 @@ public sealed partial class ViegardDbContext(DbContextOptions<ViegardDbContext> 
             entity.Property(e => e.ModelId).HasColumnType("text");
             entity.Property(e => e.PromptTemplateVersion).HasColumnType("text");
             entity.Property(e => e.EnsembleDetailJson).HasColumnType("jsonb");
+            entity.Property(e => e.ResponseVerdict).HasColumnType("text");
+            entity.Property(e => e.ResponseReason).HasColumnType("text");
+            entity.Property(e => e.ResponseEvidenceIdsJson).HasColumnType("jsonb");
+            entity.Property(e => e.ResponseJson).HasColumnType("jsonb");
             entity.Property(e => e.InjectionCategoriesJson)
                 .HasColumnType("jsonb")
                 .HasDefaultValue("[]");

@@ -59,6 +59,20 @@ public sealed record AdvisorConsultRecord
 
     public double? PromptMaxConfidenceDelta { get; init; }
 
+    /// <summary>Verdict (raise, hold or lower) the model returned.  Null when no valid response was received, for cache hits, and for ensemble consults.</summary>
+    public string? ResponseVerdict { get; init; }
+
+    /// <summary>Evidence and event block names the model cited that exist in the prompt.</summary>
+    public IReadOnlyList<string>? ResponseEvidenceIds { get; init; }
+
+    public string? ResponseReason { get; init; }
+
+    /// <summary>
+    /// Raw model output as a JSON document: the model's own JSON when it parses, otherwise the text as a
+    /// JSON string, capped at <see cref="AdvisorResponseJson.MaxLength"/>.  Ensemble consults store an array with one entry per model.
+    /// </summary>
+    public string? ResponseJson { get; init; }
+
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
 }
 

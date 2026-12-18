@@ -830,10 +830,28 @@ public sealed class PostgresDecisionStore(IDbContextFactory<ViegardDbContext> fa
             .ConfigureAwait(false);
     }
 
-    private static readonly Func<int, string>[] DecisionSearchClauses =
-    [
-        index => $"d.rationale ILIKE {{{index}}} ESCAPE '\\'",
-    ];
+    private static readonly Func<int, string> DecisionRationaleClause =
+        index => $"d.rationale ILIKE {{{index}}} ESCAPE '\\'";
+
+    // The MikroTik address-list comment carries the decision ID without dashes,
+    // so the ID match ignores dashes on both sides.
+    private static readonly Func<int, string> DecisionIdClause =
+        index => $"replace(d.id::text, '-', '') ILIKE replace({{{index}}}, '-', '') ESCAPE '\\'";
+
+    private static readonly Func<int, string> DecisionTargetIpClause =
+        index => $"d.authorized_target_ip ILIKE {{{index}}} ESCAPE '\\'";
+
+    private static readonly Func<int, string> DecisionReviewedByClause =
+        index => $"d.reviewed_by ILIKE {{{index}}} ESCAPE '\\'";
+
+    private static IReadOnlyList<Func<int, string>> DecisionSearchClauses(DecisionSearchField field) => field switch
+    {
+        DecisionSearchField.Rationale => [DecisionRationaleClause],
+        DecisionSearchField.Id => [DecisionIdClause],
+        DecisionSearchField.TargetIp => [DecisionTargetIpClause],
+        DecisionSearchField.ReviewedBy => [DecisionReviewedByClause],
+        _ => [DecisionRationaleClause, DecisionIdClause, DecisionTargetIpClause, DecisionReviewedByClause],
+    };
 
     private static FormattableString BuildDecisionQuery(
         DecisionListFilter? filter,
@@ -846,7 +864,7 @@ public sealed class PostgresDecisionStore(IDbContextFactory<ViegardDbContext> fa
         var conditions = new List<string>();
         var args = new List<object?>();
         var hasSort = PostgresKeysetSorting.TryCreate(sort, DecisionSortDefinition, out var activeSort);
-        PostgresSearchSql.AddCondition(conditions, args, filter?.Text, DecisionSearchClauses);
+        PostgresSearchSql.AddCondition(conditions, args, filter?.Text, DecisionSearchClauses(filter?.SearchField ?? DecisionSearchField.All));
 
         if (filter?.Outcome is { } outcome && Enum.IsDefined(typeof(DecisionOutcome), outcome))
         {

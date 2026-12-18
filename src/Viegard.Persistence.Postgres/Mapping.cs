@@ -925,6 +925,10 @@ internal static class Mapping
         PromptTemplateVersion = record.PromptTemplateVersion,
         PromptMaxSeverityDelta = record.PromptMaxSeverityDelta,
         PromptMaxConfidenceDelta = record.PromptMaxConfidenceDelta,
+        ResponseVerdict = record.ResponseVerdict,
+        ResponseEvidenceIdsJson = record.ResponseEvidenceIds is null ? null : ToJson(record.ResponseEvidenceIds),
+        ResponseReason = record.ResponseReason,
+        ResponseJson = record.ResponseJson,
         CreatedAt = Utc(record.CreatedAt),
     };
 
@@ -950,6 +954,10 @@ internal static class Mapping
         PromptTemplateVersion = row.PromptTemplateVersion,
         PromptMaxSeverityDelta = row.PromptMaxSeverityDelta,
         PromptMaxConfidenceDelta = row.PromptMaxConfidenceDelta,
+        ResponseVerdict = row.ResponseVerdict,
+        ResponseEvidenceIds = row.ResponseEvidenceIdsJson is null ? null : FromJson<List<string>>(row.ResponseEvidenceIdsJson),
+        ResponseReason = row.ResponseReason,
+        ResponseJson = row.ResponseJson,
         CreatedAt = row.CreatedAt,
     };
 

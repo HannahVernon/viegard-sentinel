@@ -1185,6 +1185,10 @@ tr[id^="decision-"]:focus:not(:focus-visible) {
     overflow-wrap: normal;
 }
 
+.data-table td.nowrap {
+    white-space: nowrap;
+}
+
 .data-table th {
     background: var(--bg-raised);
     color: var(--muted);
@@ -1538,6 +1542,10 @@ th[aria-sort="descending"] button.client-sort::after {
     color: var(--ink);
     line-height: 1.45;
     overflow-wrap: anywhere;
+}
+
+pre.rationale-detail-text {
+    white-space: pre-wrap;
 }
 
 .rationale-events {
